@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -8,6 +11,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -15,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -27,9 +32,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -39,6 +45,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -49,36 +56,37 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.core.StarkNeuralJavaKernel
 import com.example.data.ChatMessageEntity
 import com.example.data.JarvisSettings
 import com.example.data.ProtocolEntity
 import com.example.device.InstalledAppInfo
 import com.example.device.VoiceLanguage
+import com.example.device.VoiceProfile
 import com.example.radar.RadarSector
 import com.example.radar.RadarUiState
-import com.example.system.SystemPermissionSnapshot
 import com.example.ui.components.HudPanelCard
 import com.example.ui.components.HudSectionTitle
+import com.example.ui.theme.ShareTechMonoFamily
 import com.example.ui.theme.SuitAccent
 
 /**
- * Stark System Vault & Matrix Overlay opened from the tactical dock
- * (APPS, RADAR, VAULT) or voice commands ("Jarvis, open vault / open radar").
+ * Stark System Vault, Persona Controls, Installed App Matrix & Polyglot Code Studio.
  */
 @Composable
 fun SystemVaultSheet(
     settings: JarvisSettings,
-    permissions: SystemPermissionSnapshot,
     chatHistory: List<ChatMessageEntity>,
     protocols: List<ProtocolEntity>,
     installedApps: List<InstalledAppInfo>,
     radarState: RadarUiState,
     selectedSector: RadarSector,
     initialSection: Int = 0,
-    onOpenPermissionsSetup: () -> Unit,
     onEngageCodeBlack: () -> Unit,
     onSelectSector: (RadarSector) -> Unit,
     onRefreshRadar: (Boolean) -> Unit,
@@ -88,13 +96,21 @@ fun SystemVaultSheet(
     onAnalyzeImageUri: (Uri, String) -> Unit,
     onLaunchApp: (InstalledAppInfo) -> Unit,
     onSetLanguage: (VoiceLanguage) -> Unit,
+    onSetVoiceProfile: (VoiceProfile) -> Unit,
+    onSetUserDisplayName: (String) -> Unit,
+    onSetAssistantName: (String) -> Unit,
+    onSetDynamicIslandEnabled: (Boolean) -> Unit,
     onSetSuitAccent: (SuitAccent) -> Unit,
     onClearLogs: () -> Unit,
     onClose: () -> Unit,
 ) {
     BackHandler(enabled = true) { onClose() }
+    val context = LocalContext.current
     var section by remember(initialSection) { mutableIntStateOf(initialSection) }
     var appFilter by remember { mutableStateOf("") }
+    var nameDraft by remember(settings.userDisplayName) { mutableStateOf(settings.userDisplayName) }
+    var codePromptDraft by remember { mutableStateOf("python") }
+    var activeBlueprint by remember { mutableStateOf(StarkNeuralJavaKernel.generateCodeBlueprint("python")) }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -111,7 +127,7 @@ fun SystemVaultSheet(
             .background(Color.Black)
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -120,12 +136,12 @@ fun SystemVaultSheet(
         ) {
             Column {
                 Text(
-                    text = "J.A.R.V.I.S. SYSTEM VAULT",
+                    text = "${settings.assistantName} SYSTEM VAULT",
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.primary,
                 )
                 Text(
-                    text = "PERMISSIONS ${permissions.allGrantedCount}/${permissions.totalCount} • TERMINAL ACCESS",
+                    text = "${settings.userDisplayName.uppercase()} • ${settings.assistantName} NEURAL OS",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.secondary,
                 )
@@ -140,11 +156,17 @@ fun SystemVaultSheet(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            VaultTabChip("SYS", section == 0, Modifier.weight(1f)) { section = 0 }
-            VaultTabChip("RADAR", section == 1, Modifier.weight(1f)) { section = 1 }
-            VaultTabChip("LOGS (${chatHistory.size})", section == 2, Modifier.weight(1.1f)) { section = 2 }
-            VaultTabChip("APPS (${installedApps.size})", section == 3, Modifier.weight(1.1f)) { section = 3 }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            VaultTabChip("SYS", section == 0) { section = 0 }
+            VaultTabChip("RADAR", section == 1) { section = 1 }
+            VaultTabChip("LOGS (${chatHistory.size})", section == 2) { section = 2 }
+            VaultTabChip("APPS (${installedApps.size})", section == 3) { section = 3 }
+            VaultTabChip("CODE", section == 4) { section = 4 }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -164,6 +186,7 @@ fun SystemVaultSheet(
                 onDeleteProtocol = onDeleteProtocol,
                 modifier = Modifier.weight(1f),
             )
+
             2 -> Column(
                 modifier = Modifier
                     .weight(1f)
@@ -175,7 +198,7 @@ fun SystemVaultSheet(
                         onClick = {
                             photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                         shape = CutCornerShape(8.dp),
                     ) {
                         Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -184,7 +207,7 @@ fun SystemVaultSheet(
                     }
                     OutlinedButton(
                         onClick = onClearLogs,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                         shape = CutCornerShape(8.dp),
                     ) {
                         Text("CLEAR LOGS")
@@ -193,7 +216,7 @@ fun SystemVaultSheet(
                 chatHistory.asReversed().take(30).forEach { msg ->
                     HudPanelCard(modifier = Modifier.fillMaxWidth()) {
                         HudSectionTitle(
-                            title = if (msg.role == "user") "VOICE COMMAND" else "J.A.R.V.I.S.",
+                            title = if (msg.role == "user") settings.userDisplayName.uppercase() else settings.assistantName,
                             tag = msg.actionBadge ?: "",
                         )
                         Spacer(modifier = Modifier.height(4.dp))
@@ -201,6 +224,7 @@ fun SystemVaultSheet(
                     }
                 }
             }
+
             3 -> Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -270,6 +294,114 @@ fun SystemVaultSheet(
                     }
                 }
             }
+
+            4 -> Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                HudPanelCard(modifier = Modifier.fillMaxWidth()) {
+                    HudSectionTitle(title = "STARK POLYGLOT CODE STUDIO", tag = "JAVA + PYTHON + KT")
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Built with Kotlin + Java Neural Kernel. Tap a language to inspect/copy code or ask Jarvis/Friday by voice!",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        StarkNeuralJavaKernel.allFeaturedBlueprints().forEach { bp ->
+                            val selected = bp.language == activeBlueprint.language
+                            Surface(
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .clickable {
+                                        activeBlueprint = bp
+                                        codePromptDraft = bp.language.lowercase()
+                                    },
+                                shape = CutCornerShape(6.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Black,
+                                border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline),
+                            ) {
+                                Text(
+                                    text = bp.language,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = codePromptDraft,
+                            onValueChange = { codePromptDraft = it },
+                            placeholder = { Text("e.g. python api, java sort, sql...") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(
+                            onClick = {
+                                activeBlueprint = StarkNeuralJavaKernel.generateCodeBlueprint(codePromptDraft)
+                            },
+                            modifier = Modifier.height(48.dp),
+                            shape = CutCornerShape(6.dp),
+                        ) {
+                            Icon(Icons.Default.Code, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+
+                HudPanelCard(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${activeBlueprint.language} • ${activeBlueprint.title}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.secondary,
+                        )
+                        IconButton(
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText(activeBlueprint.title, activeBlueprint.sourceCode))
+                            },
+                        ) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = "Copy code", tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Surface(
+                        color = Color(0xFF040B11),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                        shape = CutCornerShape(4.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = activeBlueprint.sourceCode,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = ShareTechMonoFamily,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                            ),
+                            color = Color(0xFF9DF7FF),
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                }
+            }
+
             else -> Column(
                 modifier = Modifier
                     .weight(1f)
@@ -277,16 +409,98 @@ fun SystemVaultSheet(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 HudPanelCard(modifier = Modifier.fillMaxWidth()) {
-                    HudSectionTitle(title = "SYSTEM PERMISSIONS", tag = "${permissions.allGrantedCount}/${permissions.totalCount}")
+                    HudSectionTitle(title = "PERSONA & NAME IDENTITY", tag = settings.assistantName)
                     Spacer(modifier = Modifier.height(8.dp))
-                    Button(
-                        onClick = onOpenPermissionsSetup,
-                        shape = CutCornerShape(8.dp),
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("JARVIS", "FRIDAY").forEach { persona ->
+                            val selected = settings.assistantName.equals(persona, ignoreCase = true)
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .clickable { onSetAssistantName(persona) },
+                                shape = CutCornerShape(6.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Black,
+                                border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(persona, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.size(8.dp))
-                        Text("OPEN PERMISSION ACTIVATION WIZARD")
+                        OutlinedTextField(
+                            value = nameDraft,
+                            onValueChange = { nameDraft = it },
+                            label = { Text("Call you (default: Tony Stark)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(
+                            onClick = { onSetUserDisplayName(nameDraft) },
+                            shape = CutCornerShape(6.dp),
+                            modifier = Modifier.height(48.dp),
+                        ) {
+                            Text("SAVE")
+                        }
+                    }
+                }
+
+                HudPanelCard(modifier = Modifier.fillMaxWidth()) {
+                    HudSectionTitle(title = "DYNAMIC ISLAND NOTCH OVERLAY", tag = if (settings.dynamicIslandEnabled) "ON" else "OFF")
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Show iPhone-style notch pill over other apps",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Switch(
+                            checked = settings.dynamicIslandEnabled,
+                            onCheckedChange = onSetDynamicIslandEnabled,
+                        )
+                    }
+                }
+
+                HudPanelCard(modifier = Modifier.fillMaxWidth()) {
+                    HudSectionTitle(title = "VOICE CHARACTER (24F SWEET DEFAULT)", tag = settings.voiceProfile.shortLabel)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        VoiceProfile.entries.forEach { profile ->
+                            val selected = profile == settings.voiceProfile
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .clickable { onSetVoiceProfile(profile) },
+                                shape = CutCornerShape(6.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Black,
+                                border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline),
+                            ) {
+                                Text(
+                                    text = profile.shortLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(vertical = 14.dp, horizontal = 6.dp),
+                                    maxLines = 1,
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -299,6 +513,7 @@ fun SystemVaultSheet(
                             Surface(
                                 modifier = Modifier
                                     .weight(1f)
+                                    .heightIn(min = 48.dp)
                                     .clickable { onSetLanguage(lang) },
                                 shape = CutCornerShape(6.dp),
                                 color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Black,
@@ -308,7 +523,7 @@ fun SystemVaultSheet(
                                     text = lang.shortLabel,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.padding(vertical = 12.dp, horizontal = 4.dp),
+                                    modifier = Modifier.padding(vertical = 14.dp, horizontal = 4.dp),
                                 )
                             }
                         }
@@ -361,11 +576,12 @@ fun SystemVaultSheet(
 private fun VaultTabChip(
     label: String,
     selected: Boolean,
-    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     Surface(
-        modifier = modifier.clickable(onClick = onClick),
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clickable(onClick = onClick),
         shape = CutCornerShape(6.dp),
         color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Black,
         border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline),
@@ -374,7 +590,7 @@ private fun VaultTabChip(
             text = label,
             style = MaterialTheme.typography.labelSmall,
             color = if (selected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(vertical = 12.dp, horizontal = 6.dp),
+            modifier = Modifier.padding(vertical = 14.dp, horizontal = 10.dp),
             maxLines = 1,
         )
     }

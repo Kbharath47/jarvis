@@ -75,4 +75,79 @@ class LocalNeuralCoreEngineTest {
         assertEquals(JarvisActionType.OPEN_APP, appMatch.action.type)
         assertEquals("Spotify", appMatch.action.target)
     }
+
+    @Test
+    fun keypadPointerAndTeluguScriptWorkOffline() {
+        val typeRes = LocalNeuralCoreEngine.infer("Jarvis type hello bro and send", telemetry, "")
+        assertEquals(JarvisActionType.TYPE_TEXT, typeRes.action.type)
+        assertEquals("hello bro", typeRes.action.target)
+        assertEquals("submit", typeRes.action.value)
+
+        val itemRes = LocalNeuralCoreEngine.infer("open second video", telemetry, "")
+        assertEquals(JarvisActionType.TAP_ITEM_INDEX, itemRes.action.type)
+        assertEquals("2", itemRes.action.value)
+
+        val ptrRes = LocalNeuralCoreEngine.infer("touch center", telemetry, "")
+        assertEquals(JarvisActionType.TAP_COORDINATES, ptrRes.action.type)
+        assertEquals("500,500", ptrRes.action.target)
+
+        val teluguRes = LocalNeuralCoreEngine.infer("జార్విస్ లైట్ వెయ్యి", telemetry, "")
+        assertEquals(JarvisActionType.FLASHLIGHT_ON, teluguRes.action.type)
+    }
+
+    @Test
+    fun personaGreetingRenamingAndPolyglotCodeWork() {
+        val greet = LocalNeuralCoreEngine.infer(
+            rawPrompt = "Jarvis",
+            telemetry = telemetry,
+            routineSuggestion = "",
+            userDisplayName = "Tony Stark",
+            assistantName = "JARVIS",
+            isFirstGreeting = true,
+        )
+        assertTrue(greet.spokenReply.contains("Hi Tony Stark!"))
+
+        val renameUser = LocalNeuralCoreEngine.infer("Friday change my name to Bharath", telemetry, "")
+        assertEquals(JarvisActionType.SET_USER_NAME, renameUser.action.type)
+        assertEquals("Bharath", renameUser.action.target)
+
+        val switchPersona = LocalNeuralCoreEngine.infer("switch your name to Friday", telemetry, "")
+        assertEquals(JarvisActionType.SET_ASSISTANT_NAME, switchPersona.action.type)
+        assertEquals("FRIDAY", switchPersona.action.target)
+
+        val pyCode = LocalNeuralCoreEngine.infer("Friday write python code", telemetry, "")
+        assertEquals(JarvisActionType.GENERATE_CODE, pyCode.action.type)
+        assertEquals("PYTHON", pyCode.codeLanguage)
+        assertTrue(!pyCode.codeSnippet.isNullOrBlank())
+
+        val teluguApp = LocalNeuralCoreEngine.infer("ఫ్రైడే వాట్సాప్ ఓపెన్ చెయ్యి", telemetry, "", installedApps = apps)
+        assertEquals(JarvisActionType.OPEN_APP, teluguApp.action.type)
+        assertEquals("WhatsApp", teluguApp.action.target)
+    }
+
+    @Test
+    fun mobileTasksAndTeluguControlsWorkOffline() {
+        val callMom = LocalNeuralCoreEngine.infer("Jarvis call Mom", telemetry, "")
+        assertEquals(JarvisActionType.DIAL_NUMBER, callMom.action.type)
+        assertEquals("Mom", callMom.action.target)
+
+        val teluguCall = LocalNeuralCoreEngine.infer("జార్విస్ అమ్మ కి కాల్ చెయ్యి", telemetry, "")
+        assertEquals(JarvisActionType.DIAL_NUMBER, teluguCall.action.type)
+        assertTrue(teluguCall.action.target.equals("mom", ignoreCase = true))
+
+        val silent = LocalNeuralCoreEngine.infer("silent pettu", telemetry, "")
+        assertEquals(JarvisActionType.RINGER_MODE, silent.action.type)
+        assertEquals("silent", silent.action.target)
+
+        val brightness = LocalNeuralCoreEngine.infer("brightness penchu", telemetry, "")
+        assertEquals(JarvisActionType.BRIGHTNESS_CONTROL, brightness.action.type)
+
+        val wifi = LocalNeuralCoreEngine.infer("వైఫై ఆన్ చెయ్యి", telemetry, "")
+        assertEquals(JarvisActionType.TOGGLE_SYSTEM_SETTING, wifi.action.type)
+        assertEquals("wifi", wifi.action.target)
+
+        val reminder = LocalNeuralCoreEngine.infer("remind me to call client at 5", telemetry, "")
+        assertEquals(JarvisActionType.ADD_CALENDAR_EVENT, reminder.action.type)
+    }
 }
+

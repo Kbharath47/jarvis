@@ -38,7 +38,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.screens.CodeBlackLockoutOverlay
-import com.example.ui.screens.PermissionSetupScreen
 import com.example.ui.screens.PureVoiceHudScreen
 import com.example.ui.screens.SystemVaultSheet
 import com.example.ui.theme.JarvisTheme
@@ -69,10 +68,16 @@ fun JarvisApp(viewModel: JarvisViewModel) {
     val codeBlackActive by viewModel.codeBlackActive.collectAsStateWithLifecycle()
     val codeBlackBreaches by viewModel.codeBlackBreachCount.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
-    val showSetupSheet by viewModel.showSetupSheet.collectAsStateWithLifecycle()
     val showVaultSheet by viewModel.showVaultSheet.collectAsStateWithLifecycle()
+    val requestedVaultTab by viewModel.requestedVaultTab.collectAsStateWithLifecycle()
 
     var vaultInitialSection by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(requestedVaultTab, showVaultSheet) {
+        if (showVaultSheet) {
+            vaultInitialSection = requestedVaultTab
+        }
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -94,6 +99,36 @@ fun JarvisApp(viewModel: JarvisViewModel) {
         if (statusBanner != null) {
             delay(3000L)
             viewModel.dismissBanner()
+        }
+    }
+
+    val startupPermsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        viewModel.refreshPermissions()
+        viewModel.ensureVoiceServiceReady()
+    }
+
+    LaunchedEffect(Unit) {
+        val snap = viewModel.permissions.value
+        val needsContacts = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_CONTACTS,
+        ) != PackageManager.PERMISSION_GRANTED
+        if (!snap.microphone || !snap.notifications || !snap.location || !snap.camera || needsContacts) {
+            val toRequest = buildList {
+                add(Manifest.permission.RECORD_AUDIO)
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                    add(Manifest.permission.POST_NOTIFICATIONS)
+                }
+                add(Manifest.permission.ACCESS_COARSE_LOCATION)
+                add(Manifest.permission.ACCESS_FINE_LOCATION)
+                add(Manifest.permission.CAMERA)
+                add(Manifest.permission.READ_CONTACTS)
+            }.toTypedArray()
+            startupPermsLauncher.launch(toRequest)
+        } else {
+            viewModel.ensureVoiceServiceReady()
         }
     }
 
@@ -136,30 +171,15 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                     )
                 }
 
-                // One-Time First-Run System Activation Wizard (or opened from CONFIG)
-                showSetupSheet || (!settings.setupWizardCompleted && !permissions.allGranted) -> {
-                    PermissionSetupScreen(
-                        permissions = permissions,
-                        canDismiss = settings.setupWizardCompleted || permissions.microphone,
-                        onRefreshPermissions = {
-                            viewModel.refreshPermissions()
-                            viewModel.ensureVoiceServiceReady()
-                        },
-                        onCompleteSetup = { viewModel.closeSetupSheet() },
-                    )
-                }
-
                 showVaultSheet -> {
                     SystemVaultSheet(
                         settings = settings,
-                        permissions = permissions,
                         chatHistory = chatHistory,
                         protocols = protocols,
                         installedApps = installedApps,
                         radarState = radarState,
                         selectedSector = selectedSector,
                         initialSection = vaultInitialSection,
-                        onOpenPermissionsSetup = { viewModel.openSetupSheet() },
                         onEngageCodeBlack = { viewModel.engageCodeBlack() },
                         onSelectSector = { viewModel.selectRadarSector(it) },
                         onRefreshRadar = { viewModel.refreshRadar(it) },
@@ -169,6 +189,10 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                         onAnalyzeImageUri = { uri, p -> viewModel.analyzeImageWithUri(uri, p) },
                         onLaunchApp = { viewModel.launchApp(it) },
                         onSetLanguage = { viewModel.setVoiceLanguage(it) },
+                        onSetVoiceProfile = { viewModel.setVoiceProfile(it) },
+                        onSetUserDisplayName = { viewModel.setUserDisplayName(it) },
+                        onSetAssistantName = { viewModel.setAssistantName(it) },
+                        onSetDynamicIslandEnabled = { viewModel.setDynamicIslandEnabled(it) },
                         onSetSuitAccent = { viewModel.setSuitAccent(it) },
                         onClearLogs = { viewModel.clearChatHistory() },
                         onClose = { viewModel.closeVaultSheet() },
@@ -177,6 +201,7 @@ fun JarvisApp(viewModel: JarvisViewModel) {
 
                 else -> {
                     PureVoiceHudScreen(
+                        settings = settings,
                         telemetry = telemetry,
                         aiState = aiState,
                         isListening = isListening,
@@ -187,22 +212,34 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                         ramHistory = ramHistory,
                         permissions = permissions,
                         dailySuggestions = dailySuggestions,
-                        suitAccent = settings.suitAccent,
+                        installedApps = installedApps,
                         onTapVoice = triggerMicOrRequest,
+                        onTogglePersona = {
+                            val next = if (settings.assistantName == "FRIDAY") "JARVIS" else "FRIDAY"
+                            viewModel.setAssistantName(next)
+                        },
                         onSendCommand = { viewModel.sendCommand(it) },
+                        onLaunchInstalledApp = { viewModel.launchApp(it) },
                         onOpenApps = {
                             vaultInitialSection = 3
-                            viewModel.openVaultSheet()
+                            viewModel.openVaultSheet(3)
                         },
-                        onOpenSetup = { viewModel.openSetupSheet() },
+                        onOpenCodeStudio = {
+                            vaultInitialSection = 4
+                            viewModel.openVaultSheet(4)
+                        },
+                        onOpenSetup = {
+                            vaultInitialSection = 0
+                            viewModel.openVaultSheet(0)
+                        },
                         onCycleTheme = { viewModel.cycleSuitAccent() },
                         onOpenRadar = {
                             vaultInitialSection = 1
-                            viewModel.openVaultSheet()
+                            viewModel.openVaultSheet(1)
                         },
                         onOpenVault = {
                             vaultInitialSection = 2
-                            viewModel.openVaultSheet()
+                            viewModel.openVaultSheet(2)
                         },
                         onOpenCamera = { viewModel.openCamera() },
                         onOpenDialer = { viewModel.openDialer() },
@@ -218,7 +255,7 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .windowInsetsPadding(WindowInsets.statusBars)
-                    .padding(top = 56.dp, start = 16.dp, end = 16.dp),
+                    .padding(top = 60.dp, start = 16.dp, end = 16.dp),
             ) {
                 Surface(
                     shape = CutCornerShape(6.dp),

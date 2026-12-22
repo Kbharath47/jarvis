@@ -12,6 +12,7 @@ import com.example.data.ProtocolEntity
 import com.example.device.DeviceTelemetry
 import com.example.device.InstalledAppInfo
 import com.example.device.VoiceLanguage
+import com.example.device.VoiceProfile
 import com.example.radar.RadarSector
 import com.example.radar.RadarUiState
 import com.example.system.JarvisRuntimeController
@@ -45,6 +46,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     val statusBanner: StateFlow<String?> = runtime.statusBanner
     val showSetupSheet: StateFlow<Boolean> = runtime.showSetupSheet
     val showVaultSheet: StateFlow<Boolean> = runtime.showVaultSheet
+    val requestedVaultTab: StateFlow<Int> = runtime.requestedVaultTab
 
     fun onStartLifecycle() = runtime.onUiStarted()
     fun onStopLifecycle() = runtime.onUiStopped()
@@ -58,7 +60,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun openSetupSheet() = runtime.openSetupOverlay()
     fun closeSetupSheet() = runtime.closeSetupOverlay()
-    fun openVaultSheet() = runtime.openVaultOverlay()
+    fun openVaultSheet(tab: Int = 0) = runtime.openVaultOverlay(tab)
     fun closeVaultSheet() = runtime.closeVaultOverlay()
 
     fun openCamera() = runtime.openCamera()
@@ -77,5 +79,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setSuitAccent(accent: SuitAccent) = runtime.setSuitAccent(accent)
     fun setVoiceLanguage(lang: VoiceLanguage) = runtime.setVoiceLanguage(lang)
+    fun setVoiceProfile(profile: VoiceProfile) = runtime.setVoiceProfile(profile)
+    fun setUserDisplayName(name: String) = runtime.setUserDisplayName(name)
+    fun setAssistantName(name: String) = runtime.setAssistantName(name)
+    fun setDynamicIslandEnabled(enabled: Boolean) = runtime.setDynamicIslandEnabled(enabled)
     fun setCodeBlackPin(pin: String) = runtime.setCodeBlackPin(pin)
 }

@@ -29,14 +29,21 @@
     <!-- Alarm & Timer Intents -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
 
+    <!-- Contacts lookup for hands-free "Call Mom" / "WhatsApp Ravi" offline & online -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+
     <!-- Haptic HUD feedback & Code Black alarm pulse -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
-    <!-- Launchable apps, SpeechRecognizer, TTS, WhatsApp, YouTube, Alarms -->
+    <!-- Launchable apps, SpeechRecognizer, TTS, WhatsApp, YouTube, Alarms, Browser -->
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
         </intent>
         <intent>
             <action android:name="android.speech.RecognitionService" />

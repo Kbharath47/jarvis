@@ -35,7 +35,9 @@ import com.example.device.DeviceTelemetry
 import com.example.device.DeviceTelemetryManager
 import com.example.device.InstalledAppInfo
 import com.example.device.JarvisVoiceEngine
+import com.example.device.LiveInternetTaskEngine
 import com.example.device.VoiceLanguage
+import com.example.device.VoiceProfile
 import com.example.radar.DEFAULT_RADAR_SECTORS
 import com.example.radar.FlightRadarRepository
 import com.example.radar.RadarSector
@@ -45,6 +47,7 @@ import com.google.firebase.ai.type.content
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
@@ -54,6 +57,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -62,7 +66,7 @@ private const val TAG = "JarvisRuntime"
 
 /**
  * Application-scoped autonomous voice & device runtime shared seamlessly between
- * the Zero-Button HUD Activity and the Alexa-style background [JarvisVoiceService].
+ * the HUD Activity, Dynamic Island Notch Overlay, and [JarvisVoiceService].
  */
 class JarvisRuntimeController private constructor(private val app: Application) {
 
@@ -77,10 +81,16 @@ class JarvisRuntimeController private constructor(private val app: Application) 
     val actionExecutor = DeviceActionExecutor(app)
     private val radarRepo = FlightRadarRepository()
 
+    @Volatile
+    private var hasGreetedThisSession = false
+
     val voiceEngine = JarvisVoiceEngine(
         context = app,
         onFinalTranscript = { transcript ->
             processCommand(transcript, speakReply = true)
+        },
+        onWakeWordOnly = {
+            handleWakeGreeting()
         },
         onError = { message ->
             _statusBanner.value = message
@@ -96,10 +106,11 @@ class JarvisRuntimeController private constructor(private val app: Application) 
         context = app,
         onPowerStateChanged = { charging, pct ->
             if (settings.value.chargingVoiceCues) {
+                val user = settings.value.userDisplayName
                 val cue = if (charging) {
-                    "Arc core power linked. Charging at $pct percent, Sir."
+                    "Arc core power linked. Charging at $pct percent, $user."
                 } else {
-                    "External power disconnected. Battery at $pct percent."
+                    "External power disconnected. Battery at $pct percent, $user."
                 }
                 _statusBanner.value = if (charging) "CHARGING • $pct%" else "BATTERY • $pct%"
                 voiceEngine.speak(cue)
@@ -173,10 +184,21 @@ class JarvisRuntimeController private constructor(private val app: Application) 
     private val _showVaultSheet = MutableStateFlow(false)
     val showVaultSheet: StateFlow<Boolean> = _showVaultSheet.asStateFlow()
 
+    private val _requestedVaultTab = MutableStateFlow(0)
+    val requestedVaultTab: StateFlow<Int> = _requestedVaultTab.asStateFlow()
+
+    private val _skyDiveStatus = MutableStateFlow("")
+    private var activeSkyDiveJob: Job? = null
     private var uiForeground = false
     private var toneGenerator: ToneGenerator? = null
 
     init {
+        JarvisAccessibilityService.onPointerVisual = { x, y, label ->
+            floatingOrb.showTouchPointerRipple(x, y, label)
+        }
+        JarvisAccessibilityService.onHighlightVisual = { l, t, r, b, label ->
+            floatingOrb.showTargetHighlight(l, t, r, b, label)
+        }
         scope.launch {
             if (protocolDao.count() == 0) {
                 protocolDao.insertAll(DEFAULT_STARK_PROTOCOLS)
@@ -184,22 +206,38 @@ class JarvisRuntimeController private constructor(private val app: Application) 
         }
         scope.launch {
             settings.collect { s ->
-                voiceEngine.updateSettings(s.voiceLanguage, s.voicePitch, s.voiceRate, s.ttsEnabled)
+                voiceEngine.updateSettings(
+                    language = s.voiceLanguage,
+                    profile = s.voiceProfile,
+                    pitch = s.voicePitch,
+                    rate = s.voiceRate,
+                    enabled = s.ttsEnabled,
+                )
                 DEFAULT_RADAR_SECTORS.firstOrNull { it.id == s.radarSectorId }?.let {
                     _selectedSector.value = it
                 }
             }
         }
         scope.launch {
-            combine(isListening, isSpeaking, aiState) { listening, speaking, ai ->
-                when {
+            combine(isListening, isSpeaking, aiState, partialTranscript, combine(settings, _skyDiveStatus) { s, sd -> s to sd }) { listening, speaking, ai, partial, (s, skyStatus) ->
+                val visual = when {
+                    skyStatus.isNotBlank() -> FloatingOrbOverlay.OrbVisualState.SKYDIVE
                     listening -> FloatingOrbOverlay.OrbVisualState.LISTENING
                     ai is AiUiState.Thinking -> FloatingOrbOverlay.OrbVisualState.THINKING
                     speaking -> FloatingOrbOverlay.OrbVisualState.SPEAKING
                     else -> FloatingOrbOverlay.OrbVisualState.STANDBY
                 }
-            }.collect { visual ->
-                floatingOrb.updateState(visual)
+                val caption = when {
+                    skyStatus.isNotBlank() -> skyStatus
+                    listening && partial.isNotBlank() -> partial
+                    listening -> "Listening to ${s.userDisplayName}..."
+                    ai is AiUiState.Thinking -> "Computing neural plan..."
+                    ai is AiUiState.Ready && speaking -> ai.text
+                    else -> ""
+                }
+                Triple(visual, s.assistantName, caption)
+            }.collect { (visual, persona, caption) ->
+                floatingOrb.updateStatus(visual, persona, caption)
             }
         }
         scope.launch {
@@ -218,12 +256,27 @@ class JarvisRuntimeController private constructor(private val app: Application) 
         }
     }
 
+    private fun handleWakeGreeting() {
+        val s = settings.value
+        val first = !hasGreetedThisSession
+        hasGreetedThisSession = true
+        val greeting = if (first) {
+            "Hi ${s.userDisplayName}! I am ${s.assistantName}, all Stark systems are online and ready for your command."
+        } else {
+            "Yes ${s.userDisplayName}, I am listening."
+        }
+        _statusBanner.value = "HI ${s.userDisplayName.uppercase()}"
+        _aiState.value = AiUiState.Ready(text = greeting, actionBadge = "${s.assistantName} READY")
+        voiceEngine.speak(greeting, force = true)
+    }
+
     fun refreshPermissionSnapshot() {
         _permissions.value = SystemPermissionHelper.captureSnapshot(app)
     }
 
     fun onUiStarted() {
         uiForeground = true
+        voiceEngine.setAppInForeground(true)
         floatingOrb.hide()
         telemetryManager.start()
         refreshPermissionSnapshot()
@@ -232,9 +285,12 @@ class JarvisRuntimeController private constructor(private val app: Application) 
 
     fun onUiStopped() {
         uiForeground = false
+        voiceEngine.setAppInForeground(false)
         val perms = SystemPermissionHelper.captureSnapshot(app)
         if (settings.value.backgroundVoiceServiceEnabled && perms.coreVoiceReady) {
-            if (perms.overlay) floatingOrb.showIfPermitted()
+            if (perms.overlay && settings.value.dynamicIslandEnabled) {
+                floatingOrb.showIfPermitted()
+            }
             voiceEngine.setWakeWordLoop(settings.value.wakeWordEnabled)
         } else {
             telemetryManager.stop()
@@ -266,7 +322,18 @@ class JarvisRuntimeController private constructor(private val app: Application) 
         runCatching { app.stopService(Intent(app, JarvisVoiceService::class.java)) }
     }
 
+    fun stopActiveTasks() {
+        activeSkyDiveJob?.cancel()
+        activeSkyDiveJob = null
+        _skyDiveStatus.value = ""
+        voiceEngine.stopSpeaking()
+    }
+
     fun toggleDirectVoiceListening() {
+        if (activeSkyDiveJob?.isActive == true) {
+            stopActiveTasks()
+            _statusBanner.value = "SKYDIVE STOPPED"
+        }
         if (isListening.value) {
             voiceEngine.stopListening()
         } else {
@@ -280,8 +347,12 @@ class JarvisRuntimeController private constructor(private val app: Application) 
     }
 
     fun openSetupOverlay() {
-        _showVaultSheet.value = false
-        _showSetupSheet.value = true
+        val intent = if (!SystemPermissionHelper.captureSnapshot(app).overlay) {
+            SystemPermissionHelper.overlaySettingsIntent(app)
+        } else {
+            SystemPermissionHelper.accessibilitySettingsIntent()
+        }
+        runCatching { app.startActivity(intent) }
     }
 
     fun closeSetupOverlay() {
@@ -290,10 +361,11 @@ class JarvisRuntimeController private constructor(private val app: Application) 
         ensureVoiceServiceOrInAppLoop()
     }
 
-    fun openVaultOverlay() {
+    fun openVaultOverlay(initialTab: Int = 0) {
         _showSetupSheet.value = false
+        _requestedVaultTab.value = initialTab
         _showVaultSheet.value = true
-        if (_radarState.value is RadarUiState.Idle) {
+        if (initialTab == 1 && _radarState.value is RadarUiState.Idle) {
             refreshRadar(useGpsIfAvailable = false)
         }
     }
@@ -306,6 +378,31 @@ class JarvisRuntimeController private constructor(private val app: Application) 
         val prompt = rawPrompt.trim()
         if (prompt.isBlank()) return
 
+        val lower = prompt.lowercase()
+        // Instant SkyDive / Speech interruption
+        if (lower in setOf("stop", "cancel", "abort", "aapu", "aapeyi", "ruko", "stop jarvis", "stop friday", "stop skydive")) {
+            stopActiveTasks()
+            val msg = "Stopped, ${settings.value.userDisplayName}."
+            _aiState.value = AiUiState.Ready(msg, actionBadge = "STOPPED")
+            _statusBanner.value = "STOPPED"
+            if (speakReply) voiceEngine.speak(msg)
+            return
+        }
+
+        // Redirect any previously active SkyDive loop when a fresh command arrives
+        activeSkyDiveJob?.cancel()
+        activeSkyDiveJob = null
+        _skyDiveStatus.value = ""
+
+        val firstGreeting = !hasGreetedThisSession
+        hasGreetedThisSession = true
+
+        if (lower.startsWith("friday") && settings.value.assistantName != "FRIDAY" && !lower.contains("jarvis")) {
+            scope.launch { prefsRepo.setAssistantName("FRIDAY") }
+        } else if (lower.startsWith("jarvis") && settings.value.assistantName != "JARVIS" && !lower.contains("friday")) {
+            scope.launch { prefsRepo.setAssistantName("JARVIS") }
+        }
+
         scope.launch {
             _aiState.value = AiUiState.Thinking
             chatDao.insert(ChatMessageEntity(role = "user", content = prompt))
@@ -315,9 +412,9 @@ class JarvisRuntimeController private constructor(private val app: Application) 
             _isOfflineMode.value = !online
             voiceEngine.setPreferOffline(!online)
 
+            val s = settings.value
             val routineAdvice = RoutineAdvisorEngine.pickSpokenAdvice(activityEvents.value, telemetry.value)
 
-            // Fast-path: check LocalNeuralCoreEngine first for instant chained or system-control execution
             val localCandidate = OfflineCommandEngine.interpretOffline(
                 rawPrompt = prompt,
                 telemetry = telemetry.value,
@@ -325,27 +422,81 @@ class JarvisRuntimeController private constructor(private val app: Application) 
                 recentEvents = activityEvents.value,
                 recentMessages = chatHistory.value.takeLast(8),
                 installedApps = _installedApps.value,
+                userDisplayName = s.userDisplayName,
+                assistantName = s.assistantName,
+                isFirstGreeting = firstGreeting,
                 screenSummaryProvider = {
                     JarvisAccessibilityService.instance?.readVisibleScreenSummary().orEmpty()
                 },
             )
 
-            // Execute locally immediately if offline OR if it's an unambiguous hardware/accessibility/multi-step command
-            val isInstantLocalAction = localCandidate.action.type != JarvisActionType.NONE &&
-                localCandidate.statusTag != "OFFLINE AI"
-            if (!online || isInstantLocalAction || localCandidate.followUpActions.isNotEmpty() || localCandidate.statusTag == "NEURAL CALC") {
+            // Detect multi-step cross-app / SkyDive UI goals so Online Gemini + Accessibility executes step-by-step
+            val looksMultiStepGoal = lower.contains(" and ") ||
+                lower.contains(" then ") ||
+                lower.contains("search ") ||
+                lower.contains("play ") ||
+                lower.contains("order ") ||
+                lower.contains("find ") ||
+                lower.contains("check ") ||
+                lower.contains("book ") ||
+                lower.contains("turn on ") ||
+                lower.contains("turn off ") ||
+                lower.contains("enable ") ||
+                lower.contains("disable ")
+
+            val isInstantSingleHardwareAction = localCandidate.action.type != JarvisActionType.NONE &&
+                localCandidate.action.type != JarvisActionType.GENERATE_CODE &&
+                localCandidate.statusTag != "OFFLINE AI" &&
+                (!online || !looksMultiStepGoal || localCandidate.action.type in setOf(
+                    JarvisActionType.FLASHLIGHT_ON,
+                    JarvisActionType.FLASHLIGHT_OFF,
+                    JarvisActionType.LOCK_SCREEN,
+                    JarvisActionType.TAKE_SCREENSHOT,
+                    JarvisActionType.MUTE_AUDIO,
+                    JarvisActionType.SET_VOLUME,
+                    JarvisActionType.VOLUME_UP,
+                    JarvisActionType.VOLUME_DOWN,
+                    JarvisActionType.RINGER_MODE,
+                    JarvisActionType.BRIGHTNESS_CONTROL,
+                    JarvisActionType.GLOBAL_HOME,
+                    JarvisActionType.GLOBAL_BACK,
+                    JarvisActionType.GLOBAL_RECENTS,
+                    JarvisActionType.GLOBAL_NOTIFICATIONS,
+                    JarvisActionType.SET_USER_NAME,
+                    JarvisActionType.SET_ASSISTANT_NAME,
+                    JarvisActionType.DIAGNOSTICS,
+                ))
+
+            if (!online || isInstantSingleHardwareAction || localCandidate.statusTag in setOf("NEURAL CALC", "GREETING")) {
                 commitResponseAndExecute(localCandidate, prompt, speakReply, badgePrefix = if (online) "CORE • " else "OFFLINE • ")
                 return@launch
             }
 
-            // Online deep reasoning via Firebase AI Logic (Gemini)
+            // Online Live Internet Data + Deep SkyDive Reasoning via Firebase AI Logic (Gemini)
+            val liveWebContext = LiveInternetTaskEngine.gatherLiveWebContext(prompt)
             val recentHistory = chatHistory.value.takeLast(6).map { msg ->
                 if (msg.role == "user") content("user") { text(msg.content) } else content("model") { text(msg.content) }
             }
+            val appsSample = _installedApps.value.take(40).joinToString(", ") { it.label }
             val enrichedContext = buildString {
+                appendLine("[USER_NAME]=${s.userDisplayName}")
+                appendLine("[ASSISTANT_NAME]=${s.assistantName}")
+                appendLine("[IS_FIRST_GREETING]=$firstGreeting")
                 appendLine(telemetry.value.toContextSummary())
                 appendLine("AccessibilityActive=${JarvisAccessibilityService.isConnected}")
                 appendLine("DeviceAdminActive=${JarvisDeviceAdminReceiver.isAdminActive(app)}")
+                if (appsSample.isNotBlank()) {
+                    appendLine("[INSTALLED_APPS]=$appsSample")
+                }
+                if (liveWebContext.isNotBlank()) {
+                    appendLine("[LIVE INTERNET DATA]")
+                    appendLine(liveWebContext)
+                }
+                val uiTree = JarvisAccessibilityService.instance?.dumpInteractiveUiTree().orEmpty()
+                if (uiTree.isNotBlank()) {
+                    appendLine("[ACTIVE SCREEN UI NODES]")
+                    appendLine(uiTree)
+                }
                 appendLine("[DAILY ROUTINE]")
                 append(RoutineAdvisorEngine.buildRoutineContextSummary(activityEvents.value))
             }
@@ -378,42 +529,130 @@ class JarvisRuntimeController private constructor(private val app: Application) 
         val allActions = listOf(response.action) + response.followUpActions
         var lastResultBadge: String? = null
         var lastDetail = ""
+        val executedHistory = mutableListOf<String>()
 
         for ((idx, act) in allActions.withIndex()) {
-            if (idx > 0) delay(350L)
-            val exec = actionExecutor.executeAction(
-                action = act,
-                onCodeBlackRequested = { engageCodeBlack() },
-                onRadarRefreshRequested = {
-                    openVaultOverlay()
-                    refreshRadar(useGpsIfAvailable = false)
-                },
-                onOpenSetupRequested = { openSetupOverlay() },
-                onOpenVaultRequested = { openVaultOverlay() },
-            )
+            if (idx > 0) delay(420L)
+            val exec = executeSingleAction(act)
             if (exec != null) {
                 lastResultBadge = exec.badge
                 lastDetail = exec.detail
+                executedHistory.add("${act.type.wireValue}(${act.target}) -> ${exec.badge}")
             }
         }
 
         _torchOn.value = actionExecutor.isTorchOn
+        voiceEngine.extendActiveConversation(45_000L)
+        if (settings.value.dynamicIslandEnabled && (response.requiresAgentLoop || response.action.type in setOf(
+                JarvisActionType.OPEN_APP,
+                JarvisActionType.SEARCH_YOUTUBE,
+                JarvisActionType.SEARCH_WEB,
+                JarvisActionType.TOGGLE_SYSTEM_SETTING,
+                JarvisActionType.SEND_WHATSAPP,
+                JarvisActionType.SEND_SMS,
+                JarvisActionType.OPEN_MAPS,
+                JarvisActionType.OPEN_URL,
+            ))
+        ) {
+            floatingOrb.showIfPermitted()
+        }
         logActivityEvent(response.action.type, response.action.target.ifBlank { originalPrompt.take(28) })
 
         val finalSpoken = if (response.action.type == JarvisActionType.READ_SCREEN && lastDetail.isNotBlank()) {
             lastDetail
         } else {
-            response.spokenReply.ifBlank { "Executed, Sir." }
+            response.spokenReply.ifBlank { "Executed, ${settings.value.userDisplayName}." }
         }
 
         val badge = badgePrefix + (lastResultBadge ?: response.statusTag)
         chatDao.insert(ChatMessageEntity(role = "jarvis", content = finalSpoken, actionBadge = badge))
-        _aiState.value = AiUiState.Ready(text = finalSpoken, actionBadge = badge)
+        _aiState.value = AiUiState.Ready(
+            text = finalSpoken,
+            actionBadge = badge,
+            codeSnippet = response.codeSnippet,
+            codeLanguage = response.codeLanguage,
+        )
         _statusBanner.value = badge
         if (speakReply) {
             voiceEngine.speak(finalSpoken)
         }
+
+        // Launch autonomous multi-step SkyDive Screen Agent if online & Accessibility connected
+        if (response.requiresAgentLoop && JarvisAccessibilityService.isConnected && actionExecutor.isNetworkOnline()) {
+            val goal = response.agentGoal.ifBlank { originalPrompt }
+            launchSkyDiveAgentLoop(goal = goal, initialSteps = executedHistory, speakReply = speakReply)
+        }
     }
+
+    private fun launchSkyDiveAgentLoop(
+        goal: String,
+        initialSteps: List<String>,
+        speakReply: Boolean,
+    ) {
+        activeSkyDiveJob?.cancel()
+        val maxSteps = 8
+        val user = settings.value.userDisplayName
+        val history = initialSteps.toMutableList()
+
+        activeSkyDiveJob = scope.launch {
+            try {
+                floatingOrb.showIfPermitted()
+                delay(1100L) // Allow target app window to load cleanly
+
+                for (step in 1..maxSteps) {
+                    if (!isActive) break
+                    val a11y = JarvisAccessibilityService.instance ?: break
+                    val uiTree = a11y.dumpInteractiveUiTree()
+
+                    _skyDiveStatus.value = "STEP $step/$maxSteps • Scanning UI..."
+                    val decision = aiRepo.planNextAgentStep(
+                        goal = goal,
+                        stepNumber = step,
+                        maxSteps = maxSteps,
+                        stepHistory = history,
+                        liveUiTree = uiTree,
+                        userDisplayName = user,
+                    )
+
+                    if (decision.done) {
+                        val doneMsg = decision.finalReply.ifBlank { "Task complete, $user." }
+                        _skyDiveStatus.value = "SKYDIVE COMPLETE"
+                        _statusBanner.value = "SKYDIVE DONE"
+                        chatDao.insert(ChatMessageEntity(role = "jarvis", content = doneMsg, actionBadge = "SKYDIVE DONE"))
+                        _aiState.value = AiUiState.Ready(doneMsg, actionBadge = "SKYDIVE DONE")
+                        if (speakReply) voiceEngine.speak(doneMsg)
+                        delay(1600L)
+                        break
+                    }
+
+                    _skyDiveStatus.value = "STEP $step/$maxSteps • ${decision.stepNarration}"
+                    val result = executeSingleAction(decision.action)
+                    history.add("${decision.action.type.wireValue}(${decision.action.target}) -> ${result?.badge ?: "DONE"}")
+                    delay(decision.waitMs)
+                }
+            } catch (e: CancellationException) {
+                Log.i(TAG, "SkyDive agent loop cancelled / interrupted")
+            } catch (e: Exception) {
+                Log.w(TAG, "SkyDive agent loop ended early", e)
+            } finally {
+                _skyDiveStatus.value = ""
+            }
+        }
+    }
+
+    private fun executeSingleAction(act: com.example.ai.JarvisAction) = actionExecutor.executeAction(
+        action = act,
+        onCodeBlackRequested = { engageCodeBlack() },
+        onRadarRefreshRequested = {
+            openVaultOverlay(initialTab = 1)
+            refreshRadar(useGpsIfAvailable = false)
+        },
+        onOpenSetupRequested = { openSetupOverlay() },
+        onOpenVaultRequested = { openVaultOverlay(initialTab = 0) },
+        onOpenCodeStudioRequested = { openVaultOverlay(initialTab = 4) },
+        onSetUserNameRequested = { name -> setUserDisplayName(name) },
+        onSetAssistantNameRequested = { name -> setAssistantName(name) },
+    )
 
     private fun logActivityEvent(type: JarvisActionType, label: String) {
         val category = when (type) {
@@ -421,6 +660,7 @@ class JarvisRuntimeController private constructor(private val app: Application) 
             JarvisActionType.SEARCH_YOUTUBE, JarvisActionType.MEDIA_PLAY_PAUSE, JarvisActionType.MEDIA_NEXT, JarvisActionType.MEDIA_PREVIOUS, JarvisActionType.VOLUME_UP, JarvisActionType.VOLUME_DOWN -> "MEDIA"
             JarvisActionType.OPEN_MAPS -> "NAVIGATION"
             JarvisActionType.ACTIVATE_CODE_BLACK, JarvisActionType.LOCK_SCREEN -> "SECURITY"
+            JarvisActionType.GENERATE_CODE, JarvisActionType.OPEN_CODE_STUDIO -> "CODE"
             JarvisActionType.GLOBAL_HOME, JarvisActionType.GLOBAL_BACK, JarvisActionType.GLOBAL_RECENTS, JarvisActionType.GLOBAL_NOTIFICATIONS, JarvisActionType.GLOBAL_QUICK_SETTINGS, JarvisActionType.TAKE_SCREENSHOT, JarvisActionType.SCROLL_DOWN, JarvisActionType.SCROLL_UP, JarvisActionType.SWIPE_LEFT, JarvisActionType.SWIPE_RIGHT -> "AUTOMATION"
             else -> "SYSTEM"
         }
@@ -558,14 +798,14 @@ class JarvisRuntimeController private constructor(private val app: Application) 
         _codeBlackActive.value = true
         _codeBlackBreachCount.value = 0
         triggerHapticAlarm()
-        voiceEngine.speak("Code Black protocol engaged. Anti-theft motion shield is armed.", force = true)
+        voiceEngine.speak("Code Black protocol engaged. Anti-theft shield is armed.", force = true)
     }
 
     fun attemptDisarmCodeBlack(enteredPin: String): Boolean {
         return if (enteredPin == settings.value.codeBlackPin) {
             _codeBlackActive.value = false
             _codeBlackBreachCount.value = 0
-            voiceEngine.speak("Authorization accepted. Welcome back, Sir.", force = true)
+            voiceEngine.speak("Authorization accepted. Welcome back, ${settings.value.userDisplayName}.", force = true)
             _statusBanner.value = "CODE BLACK DISARMED"
             true
         } else {
@@ -612,6 +852,13 @@ class JarvisRuntimeController private constructor(private val app: Application) 
 
     fun setSuitAccent(accent: SuitAccent) = scope.launch { prefsRepo.setSuitAccent(accent) }
     fun setVoiceLanguage(lang: VoiceLanguage) = scope.launch { prefsRepo.setVoiceLanguage(lang) }
+    fun setVoiceProfile(profile: VoiceProfile) = scope.launch { prefsRepo.setVoiceProfile(profile) }
+    fun setUserDisplayName(name: String) = scope.launch { prefsRepo.setUserDisplayName(name) }
+    fun setAssistantName(name: String) = scope.launch { prefsRepo.setAssistantName(name) }
+    fun setDynamicIslandEnabled(enabled: Boolean) = scope.launch {
+        prefsRepo.setDynamicIslandEnabled(enabled)
+        if (!enabled) floatingOrb.hide()
+    }
     fun setCodeBlackPin(pin: String) = scope.launch { prefsRepo.setCodeBlackPin(pin) }
     fun openCamera() { actionExecutor.openCamera() }
     fun openDialer() {
@@ -620,7 +867,13 @@ class JarvisRuntimeController private constructor(private val app: Application) 
             app.startActivity(i)
         }
     }
-    fun launchInstalledApp(pkg: String) { actionExecutor.launchAppByPackage(pkg) }
+    fun launchInstalledApp(pkg: String) {
+        actionExecutor.launchAppByPackage(pkg)
+        if (settings.value.dynamicIslandEnabled) {
+            floatingOrb.showIfPermitted()
+        }
+        voiceEngine.extendActiveConversation(45_000L)
+    }
     fun cycleSuitAccent() {
         val all = SuitAccent.entries
         val next = all[(all.indexOf(settings.value.suitAccent) + 1) % all.size]

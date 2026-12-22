@@ -165,15 +165,71 @@ fun PermissionSetupScreen(
                     runCatching { context.startActivity(SystemPermissionHelper.overlaySettingsIntent(context)) }
                 },
             )
-            PermissionTile(
-                title = "5. Cross-App Accessibility Control",
-                subtitle = "Tap, scroll, read screen, Home/Back & WhatsApp/YouTube assist",
-                icon = Icons.Default.AccessibilityNew,
-                granted = permissions.accessibility,
-                onClick = {
-                    runCatching { context.startActivity(SystemPermissionHelper.accessibilitySettingsIntent()) }
-                },
-            )
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = CutCornerShape(8.dp),
+                color = Color.Black,
+                border = BorderStroke(
+                    1.dp,
+                    (if (permissions.accessibility) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary)
+                        .copy(alpha = if (permissions.accessibility) 0.7f else 0.55f),
+                ),
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (permissions.accessibility) Icons.Default.CheckCircle else Icons.Default.AccessibilityNew,
+                            contentDescription = "Cross-App Accessibility Control",
+                            tint = if (permissions.accessibility) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "5. Cross-App Accessibility Control",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = if (permissions.accessibility) {
+                                    "Active: Voice Touch Pointer, Keypad & Cross-App Control ready"
+                                } else {
+                                    "Samsung/Android 13-17 blocked? Step 1: Tap App Info -> top-right 3 dots (⋮) -> Allow restricted settings. Step 2: Enable Accessibility."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (!permissions.accessibility) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching { context.startActivity(SystemPermissionHelper.appDetailsSettingsIntent(context)) }
+                                },
+                                shape = CutCornerShape(6.dp),
+                                modifier = Modifier.weight(1f).height(48.dp).testTag("unlock_restricted_settings_btn"),
+                            ) {
+                                Text("1. APP INFO (⋮)", style = MaterialTheme.typography.labelSmall)
+                            }
+                            Button(
+                                onClick = {
+                                    runCatching { context.startActivity(SystemPermissionHelper.accessibilitySettingsIntent()) }
+                                },
+                                shape = CutCornerShape(6.dp),
+                                modifier = Modifier.weight(1f).height(48.dp).testTag("open_accessibility_settings_btn"),
+                            ) {
+                                Text("2. ACCESSIBILITY", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+            }
             PermissionTile(
                 title = "6. Device Administrator Lock",
                 subtitle = "Instant voice screen lock & Code Black security enforcement",

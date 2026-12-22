@@ -1,5 +1,6 @@
 package com.example.ai
 
+import com.example.core.StarkNeuralJavaKernel
 import com.example.data.ActivityEventEntity
 import com.example.data.ChatMessageEntity
 import com.example.device.DeviceTelemetry
@@ -16,9 +17,9 @@ import kotlin.math.sqrt
  * Operates completely without internet connectivity using:
  *  1. Bilingual English + Telugu/Tanglish canonical synonym normalization
  *  2. Chained multi-intent decomposition ("torch on, volume 80 and open whatsapp")
- *  3. Hybrid Word-Unigram + Word-Bigram + Char-Trigram cosine intent classifier (30+ prototypes)
- *  4. Fuzzy installed-app matcher + slot extractors (alarms, compound timers, dials, WA, YouTube, maps)
- *  5. Recursive-descent arithmetic expression solver + extended unit converter + habit diagnostics
+ *  3. Hybrid Word-Unigram + Word-Bigram + Char-Trigram cosine intent classifier + Java Jaro-Winkler DSP
+ *  4. Persona switching (JARVIS / FRIDAY) & customizable User Name ("Tony Stark" -> any voice name)
+ *  5. Offline Polyglot Code Blueprint generator (Python, Java, Kotlin, C++, JS, SQL)
  */
 object LocalNeuralCoreEngine {
 
@@ -34,10 +35,13 @@ object LocalNeuralCoreEngine {
         "cheyyi" to "do",
         "pettu" to "on",
         "veyi" to "on",
+        "veliginchu" to "on",
+        "aarpeyi" to "off",
         "aapu" to "stop",
         "aapeyi" to "stop",
         "bandh" to "off",
         "teeyi" to "open",
+        "teruvu" to "open",
         "open cheyi" to "open",
         "penchu" to "increase",
         "ekkuva" to "high",
@@ -48,12 +52,27 @@ object LocalNeuralCoreEngine {
         "vellu" to "go",
         "pampu" to "send",
         "choodu" to "search",
+        "vethuku" to "search",
+        "raayi" to "type",
+        "nokku" to "click",
+        "otthu" to "press",
+        "marchu" to "next",
+        "pata" to "song",
         "samayam" to "time",
         "velugu" to "light",
         "chitikelo" to "fast",
         "mobile" to "phone",
         "torchlight" to "flashlight",
         "display" to "screen",
+        "na peru" to "my name is",
+        "nee peru" to "your name is",
+        "peru marchu" to "change name",
+        "ani pettu" to "set as",
+        "entha" to "how much",
+        "emundi" to "what is",
+        "amma" to "mom",
+        "nanna" to "dad",
+        "pettu" to "set",
     )
 
     private val INTENT_PROTOTYPES = listOf(
@@ -197,30 +216,80 @@ object LocalNeuralCoreEngine {
         recentEvents: List<ActivityEventEntity> = emptyList(),
         recentMessages: List<ChatMessageEntity> = emptyList(),
         installedApps: List<InstalledAppInfo> = emptyList(),
+        userDisplayName: String = "Tony Stark",
+        assistantName: String = "JARVIS",
+        isFirstGreeting: Boolean = false,
         screenSummaryProvider: () -> String = { "" },
     ): JarvisAiResponse {
         val cleaned = OfflineCommandEngine.stripWakeWord(rawPrompt)
         if (cleaned.isBlank()) {
             return JarvisAiResponse(
-                spokenReply = "Online and ready, Sir. Tell me what you need.",
-                statusTag = "WAKE READY",
+                spokenReply = if (isFirstGreeting) {
+                    "Hi $userDisplayName! I am $assistantName, all neural systems are online and ready for your command."
+                } else {
+                    "Yes $userDisplayName, ready for your command."
+                },
+                statusTag = "$assistantName ONLINE",
             )
         }
 
-        // 1. Multi-step chained execution ("torch on, volume 80 and open whatsapp")
         val lowerRaw = cleaned.lowercase()
+        val canonical = canonicalize(lowerRaw)
+
+        // 0. Greetings & Voice Persona / Name Customization ("Hi Tony Stark!", "Switch to Friday", "Call me Bharath")
+        if (lowerRaw in setOf("hi", "hello", "hey", "namaste", "hi jarvis", "hello jarvis", "hi friday", "hello friday", "good morning", "good evening")) {
+            return JarvisAiResponse(
+                spokenReply = "Hi $userDisplayName! $assistantName tactical AI is live. Ask me to control any app, type with your voice, write code, or scan your device.",
+                statusTag = "GREETING",
+            )
+        }
+
+        val assistantSwitchMatch = Regex(
+            "(?:(?:change|switch|set|update)\\s+(?:your\\s+)?(?:name|persona)\\s+(?:to|as)|switch\\s+(?:to|persona\\s+to)|call\\s+(?:yourself|you)|your\\s+name\\s+(?:is|to)|act\\s+as|become)\\s+(jarvis|friday|[a-zA-Z]{3,16})",
+            RegexOption.IGNORE_CASE,
+        ).find(canonical)
+        if (assistantSwitchMatch != null && (canonical.contains("friday") || canonical.contains("jarvis") || canonical.contains("your name"))) {
+            val nextAi = assistantSwitchMatch.groupValues[1].trim().uppercase()
+            return JarvisAiResponse(
+                spokenReply = "Persona updated, $userDisplayName! I am now operating as $nextAi.",
+                action = JarvisAction(JarvisActionType.SET_ASSISTANT_NAME, target = nextAi),
+                statusTag = "AI: $nextAi",
+            )
+        }
+
+        val userRenameMatch = Regex(
+            "(?:change\\s+my\\s+name\\s+(?:to|as)|call\\s+me|my\\s+name\\s+is|rename\\s+me\\s+to)\\s+([a-zA-Z ]{2,28})",
+            RegexOption.IGNORE_CASE,
+        ).find(canonical)
+        if (userRenameMatch != null) {
+            val nextName = userRenameMatch.groupValues[1]
+                .replace(Regex("(?i)\\b(ani pettu|set as|from now on|please)\\b"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .split(" ")
+                .joinToString(" ") { part -> part.replaceFirstChar { it.uppercase() } }
+            if (nextName.length >= 2) {
+                return JarvisAiResponse(
+                    spokenReply = "Understood, $nextName! From now on I will address you as $nextName.",
+                    action = JarvisAction(JarvisActionType.SET_USER_NAME, target = nextName),
+                    statusTag = "USER: ${nextName.uppercase()}",
+                )
+            }
+        }
+
+        // 1. Multi-step chained execution ("torch on, volume 80 and open whatsapp")
         val isSendingCommsBody = (lowerRaw.contains("send") || lowerRaw.contains("say ") || lowerRaw.contains("pampu") || lowerRaw.contains("sms ")) &&
             (lowerRaw.contains("whatsapp") || lowerRaw.contains("message") || lowerRaw.contains("sms"))
         val segments = cleaned.split(CHAIN_SPLIT_REGEX).map { it.trim() }.filter { it.length >= 2 }
         if (segments.size > 1 && !isSendingCommsBody) {
             val resolved = segments.mapNotNull { seg ->
-                val sub = inferSingle(seg, telemetry, routineSuggestion, recentEvents, installedApps, screenSummaryProvider)
+                val sub = inferSingle(seg, telemetry, routineSuggestion, recentEvents, installedApps, userDisplayName, assistantName, screenSummaryProvider)
                 if (sub.action.type != JarvisActionType.NONE) sub else null
             }
             if (resolved.size > 1) {
                 val actions = resolved.map { it.action }
                 return JarvisAiResponse(
-                    spokenReply = "Executing ${actions.size} linked commands offline: ${actions.joinToString(", ") { it.type.wireValue.replace('_', ' ') }}, Sir.",
+                    spokenReply = "Executing ${actions.size} linked commands, $userDisplayName: ${actions.joinToString(", ") { it.type.wireValue.replace('_', ' ') }}.",
                     action = actions.first(),
                     followUpActions = actions.drop(1),
                     statusTag = "MULTI-EXEC (${actions.size})",
@@ -229,7 +298,7 @@ object LocalNeuralCoreEngine {
         }
 
         // 2. Direct slot + deterministic rule match
-        val single = inferSingle(cleaned, telemetry, routineSuggestion, recentEvents, installedApps, screenSummaryProvider)
+        val single = inferSingle(cleaned, telemetry, routineSuggestion, recentEvents, installedApps, userDisplayName, assistantName, screenSummaryProvider)
         if (single.action.type != JarvisActionType.NONE || single.statusTag != "OFFLINE AI") {
             return single
         }
@@ -237,22 +306,40 @@ object LocalNeuralCoreEngine {
         // 3. Offline Math Expression Solver & Unit Converter
         tryEvaluateMathOrUnits(cleaned)?.let { answer ->
             return JarvisAiResponse(
-                spokenReply = answer,
+                spokenReply = answer.replace("Sir.", "$userDisplayName."),
                 statusTag = "NEURAL CALC",
             )
         }
 
-        // 4. Contextual Conversation & Memory Intelligence
-        val canonical = canonicalize(lowerRaw)
+        // 4. Polyglot Code Blueprint Generation (Python, Java, Kotlin, C++, JS, SQL)
+        if (canonical.anyContains("open code studio", "code studio", "hacking terminal")) {
+            return JarvisAiResponse(
+                spokenReply = "Opening Stark Polyglot Code Studio, $userDisplayName.",
+                action = JarvisAction(JarvisActionType.OPEN_CODE_STUDIO),
+                statusTag = "CODE STUDIO",
+            )
+        }
+        if (canonical.anyContains("write python", "python code", "write java", "java code", "kotlin code", "c++ code", "javascript code", "sql query", "generate code", "write code")) {
+            val blueprint = StarkNeuralJavaKernel.generateCodeBlueprint(cleaned)
+            return JarvisAiResponse(
+                spokenReply = "Generated ${blueprint.language} module ${blueprint.title}, $userDisplayName.",
+                action = JarvisAction(JarvisActionType.GENERATE_CODE, target = blueprint.language, value = blueprint.title),
+                statusTag = "${blueprint.language} CODE",
+                codeSnippet = blueprint.sourceCode,
+                codeLanguage = blueprint.language,
+            )
+        }
+
+        // 5. Contextual Conversation & Memory Intelligence
         if (canonical.anyContains("who are you", "your name", "nuvvu evaru", "identity")) {
             return JarvisAiResponse(
-                spokenReply = "I am J.A.R.V.I.S., your self-contained Stark neural core running natively on ${telemetry.deviceName} (${telemetry.androidVersion}) with full offline execution, Sir.",
+                spokenReply = "I am $assistantName, $userDisplayName's tactical AI core running natively on ${telemetry.deviceName} (${telemetry.androidVersion}).",
                 statusTag = "IDENTITY",
             )
         }
-        if (canonical.anyContains("how are you", "ela unnav", "bagunnava")) {
+        if (canonical.anyContains("how are you", "ela unnav", "bagunnava", "ela unnaru")) {
             return JarvisAiResponse(
-                spokenReply = "All local neural engines are optimal, Sir. Battery is ${telemetry.batteryPercent}% at ${"%.1f".format(telemetry.batteryTempC)}°C and RAM is ${(telemetry.ramRatio * 100).toInt()}% utilized.",
+                spokenReply = "All systems are optimal, $userDisplayName! Battery is ${telemetry.batteryPercent}% and RAM is ${(telemetry.ramRatio * 100).toInt()}% utilized.",
                 statusTag = "OFFLINE AI",
             )
         }
@@ -260,9 +347,9 @@ object LocalNeuralCoreEngine {
             val prev = recentMessages.lastOrNull { it.role == "user" && it.content != rawPrompt }?.content
             return JarvisAiResponse(
                 spokenReply = if (prev != null) {
-                    "Your last command in local memory was \"$prev\", Sir."
+                    "Your last command in local memory was \"$prev\", $userDisplayName."
                 } else {
-                    "No prior commands recorded in this session yet, Sir."
+                    "No prior commands recorded in this session yet, $userDisplayName."
                 },
                 statusTag = "MEMORY",
             )
@@ -270,7 +357,7 @@ object LocalNeuralCoreEngine {
         if (canonical.anyContains("compass", "direction", "facing", "heading", "north", "south")) {
             val cardinal = headingToCardinal(telemetry.compassHeadingDeg)
             return JarvisAiResponse(
-                spokenReply = "Magnetic heading is ${telemetry.compassHeadingDeg.toInt()} degrees ($cardinal), Sir.",
+                spokenReply = "Magnetic heading is ${telemetry.compassHeadingDeg.toInt()} degrees ($cardinal), $userDisplayName.",
                 statusTag = "COMPASS",
             )
         }
@@ -282,31 +369,31 @@ object LocalNeuralCoreEngine {
                 else -> "direct daylight"
             }
             return JarvisAiResponse(
-                spokenReply = "Ambient optics read ${telemetry.ambientLux.toInt()} lux ($luxDesc), Sir.",
+                spokenReply = "Ambient optics read ${telemetry.ambientLux.toInt()} lux ($luxDesc), $userDisplayName.",
                 statusTag = "OPTICS",
             )
         }
 
-        // 5. Hybrid Bilingual Cosine Classifier (Word + Trigram) over 26 system intents
+        // 6. Hybrid Bilingual Cosine Classifier (Word + Trigram) over system intents
         val semanticMatch = matchHybridSemanticIntent(canonical)
         if (semanticMatch != null) {
-            return buildActionReply(semanticMatch.first, telemetry, semanticMatch.second, screenSummaryProvider)
+            return buildActionReply(semanticMatch.first, telemetry, semanticMatch.second, userDisplayName, screenSummaryProvider)
         }
 
-        // 6. Direct installed-app fuzzy match even without "open" verb ("spotify", "chrome", "phonepe")
+        // 7. Direct installed-app fuzzy match even without "open" verb ("spotify", "chrome", "phonepe")
         matchInstalledAppFuzzy(canonical, installedApps)?.let { app ->
             return JarvisAiResponse(
-                spokenReply = "Launching ${app.label}, Sir.",
+                spokenReply = "Launching ${app.label}, $userDisplayName.",
                 action = JarvisAction(JarvisActionType.OPEN_APP, target = app.label),
                 statusTag = "APP MATCH",
             )
         }
 
-        // 7. Intelligent offline fallback with live habit & telemetry awareness
+        // 8. Intelligent offline fallback with live habit & telemetry awareness
         val topHabit = recentEvents.groupingBy { it.label }.eachCount().maxByOrNull { it.value }?.key
         val habitNote = if (topHabit != null) " Frequent routine: $topHabit." else ""
         return JarvisAiResponse(
-            spokenReply = "Offline Neural Core standing by, Sir. Battery ${telemetry.batteryPercent}%, RAM ${(telemetry.ramRatio * 100).toInt()}%, $habitNote Command me to launch apps, control media/volume, take screenshots, swipe/scroll, lock screen, set alarms, or calculate anything.",
+            spokenReply = "$assistantName offline core standing by, $userDisplayName. Battery ${telemetry.batteryPercent}%, RAM ${(telemetry.ramRatio * 100).toInt()}%.$habitNote Tell me to open any app, type text, tap items, write Python/Java code, or calculate anything.",
             statusTag = "OFFLINE AI",
         )
     }
@@ -317,6 +404,8 @@ object LocalNeuralCoreEngine {
         routineSuggestion: String,
         recentEvents: List<ActivityEventEntity>,
         installedApps: List<InstalledAppInfo>,
+        userDisplayName: String,
+        assistantName: String,
         screenSummaryProvider: () -> String,
     ): JarvisAiResponse {
         val lower = cleaned.lowercase()
@@ -418,44 +507,125 @@ object LocalNeuralCoreEngine {
             return JarvisAiResponse("Tactical flashlight beam engaged, Sir.", JarvisAction(JarvisActionType.FLASHLIGHT_ON), statusTag = "TORCH ON")
         }
 
-        // Tap text on screen ("click send", "tap play")
-        if (lower.startsWith("click ") || lower.startsWith("tap ") || lower.startsWith("press ")) {
-            val target = cleaned.replaceFirst(Regex("^(?i)(click|tap|press)\\s+"), "").trim()
+        // Voice Keypad: type text, submit/enter, or clear focused input box in ANY app
+        if (canonical.anyContains("clear text", "erase text", "delete text", "clear box")) {
+            return JarvisAiResponse("Clearing input field, Sir.", JarvisAction(JarvisActionType.CLEAR_TEXT), statusTag = "KEYPAD")
+        }
+        if (canonical == "press enter" || canonical == "hit enter" || canonical == "hit send" || canonical == "submit") {
+            return JarvisAiResponse("Submitting now, Sir.", JarvisAction(JarvisActionType.PRESS_ENTER), statusTag = "ENTER")
+        }
+        val looksLikeCodeRequest = lower.startsWith("write") &&
+            lower.anyContains("code", "program", "script", "python", "java", "kotlin", "c++", "javascript", "sql", "function")
+        val typeMatch = if (!looksLikeCodeRequest) {
+            Regex("^(?:please\\s+)?(?:type|write|enter|input|key in)(?:\\s+and\\s+(?:send|search|submit))?\\s+(.+)$", RegexOption.IGNORE_CASE).find(cleaned)
+        } else null
+        if (typeMatch != null) {
+            val shouldSubmit = lower.contains("and send") || lower.contains("and search") || lower.contains("and submit")
+            val body = typeMatch.groupValues[1]
+                .replace(Regex("(?i)\\s+(?:and send|and search|and submit)$"), "")
+                .trim()
+            if (body.isNotBlank()) {
+                return JarvisAiResponse(
+                    spokenReply = if (shouldSubmit) "Typing $body and submitting, Sir." else "Typing $body, Sir.",
+                    action = JarvisAction(JarvisActionType.TYPE_TEXT, target = body, value = if (shouldSubmit) "submit" else ""),
+                    statusTag = "KEYPAD",
+                )
+            }
+        }
+
+        // Screen Pointer: Directional coordinates ("touch center", "tap top right") & Indexed items ("open first video")
+        if (canonical.anyContains("touch center", "tap center", "pointer center", "tap middle", "touch middle")) {
+            return JarvisAiResponse("Touching screen center, Sir.", JarvisAction(JarvisActionType.TAP_COORDINATES, target = "500,500", value = "CENTER"), statusTag = "POINTER")
+        }
+        if (canonical.anyContains("top right", "upper right")) {
+            return JarvisAiResponse("Touching top right, Sir.", JarvisAction(JarvisActionType.TAP_COORDINATES, target = "880,140", value = "TOP RIGHT"), statusTag = "POINTER")
+        }
+        if (canonical.anyContains("top left", "upper left")) {
+            return JarvisAiResponse("Touching top left, Sir.", JarvisAction(JarvisActionType.TAP_COORDINATES, target = "120,140", value = "TOP LEFT"), statusTag = "POINTER")
+        }
+        if (canonical.anyContains("bottom right", "lower right")) {
+            return JarvisAiResponse("Touching bottom right, Sir.", JarvisAction(JarvisActionType.TAP_COORDINATES, target = "860,880", value = "BTM RIGHT"), statusTag = "POINTER")
+        }
+        if (canonical.anyContains("bottom left", "lower left")) {
+            return JarvisAiResponse("Touching bottom left, Sir.", JarvisAction(JarvisActionType.TAP_COORDINATES, target = "140,880", value = "BTM LEFT"), statusTag = "POINTER")
+        }
+        val ordinalMap = mapOf(
+            "first" to 1, "1st" to 1, "modati" to 1, "one" to 1,
+            "second" to 2, "2nd" to 2, "rendava" to 2, "two" to 2,
+            "third" to 3, "3rd" to 3, "moodava" to 3, "three" to 3,
+            "fourth" to 4, "4th" to 4, "four" to 4,
+            "fifth" to 5, "5th" to 5, "five" to 5,
+        )
+        val ordinalMatch = Regex("\\b(first|1st|modati|second|2nd|rendava|third|3rd|moodava|fourth|4th|fifth|5th)\\s+(?:item|video|result|link|chat|message|song|option|card|button|one)\\b", RegexOption.IGNORE_CASE).find(lower)
+        if (ordinalMatch != null) {
+            val idx = ordinalMap[ordinalMatch.groupValues[1].lowercase()] ?: 1
+            return JarvisAiResponse(
+                spokenReply = "Selecting item $idx on screen, Sir.",
+                action = JarvisAction(JarvisActionType.TAP_ITEM_INDEX, value = idx.toString()),
+                statusTag = "POINTER #$idx",
+            )
+        }
+
+        // Tap visible text or button on screen ("click send", "tap play", "touch subscribe")
+        if (lower.startsWith("click ") || lower.startsWith("tap ") || lower.startsWith("press ") || lower.startsWith("touch ")) {
+            val target = cleaned.replaceFirst(Regex("^(?i)(click|tap|press|touch)\\s+(?:on\\s+)?"), "").trim()
             if (target.isNotBlank()) {
                 return JarvisAiResponse(
                     spokenReply = "Tapping $target on screen, Sir.",
                     action = JarvisAction(JarvisActionType.CLICK_ON_SCREEN, target = target),
-                    statusTag = "A11Y TAP",
+                    statusTag = "POINTER",
                 )
             }
         }
 
-        // WhatsApp
+        // WhatsApp (supports both phone numbers AND contact names like "WhatsApp Mom hello")
         if (lower.anyContains("whatsapp", "whats app")) {
             val phone = NUMBER_REGEX.find(cleaned)?.value.orEmpty()
             val msg = extractMessageBody(cleaned, phone)
-            if (phone.isNotBlank() || canonical.anyContains("send", "message", "msg")) {
+            val contactHint = if (phone.isBlank()) extractContactTarget(cleaned) else phone
+            if (contactHint.isNotBlank() || canonical.anyContains("send", "message", "msg")) {
                 return JarvisAiResponse(
-                    spokenReply = if (phone.isNotBlank()) "Sending WhatsApp message to $phone, Sir." else "Opening WhatsApp composer, Sir.",
-                    action = JarvisAction(JarvisActionType.SEND_WHATSAPP, target = phone, value = msg),
+                    spokenReply = if (contactHint.isNotBlank()) "Opening WhatsApp chat with $contactHint, $userDisplayName." else "Opening WhatsApp composer, $userDisplayName.",
+                    action = JarvisAction(JarvisActionType.SEND_WHATSAPP, target = contactHint, value = msg),
                     statusTag = "WHATSAPP",
                 )
             }
-            return JarvisAiResponse("Opening WhatsApp, Sir.", JarvisAction(JarvisActionType.OPEN_APP, target = "whatsapp"), statusTag = "WHATSAPP")
+            return JarvisAiResponse("Opening WhatsApp, $userDisplayName.", JarvisAction(JarvisActionType.OPEN_APP, target = "WhatsApp"), statusTag = "WHATSAPP")
         }
 
-        // SMS
+        // SMS (supports phone numbers OR contact names)
         if (lower.anyContains("sms", "text message")) {
             val phone = NUMBER_REGEX.find(cleaned)?.value.orEmpty()
             val body = extractMessageBody(cleaned, phone)
-            return JarvisAiResponse("Opening SMS composer, Sir.", JarvisAction(JarvisActionType.SEND_SMS, target = phone, value = body), statusTag = "SMS")
+            val target = phone.ifBlank { extractContactTarget(cleaned) }
+            return JarvisAiResponse("Opening SMS composer, Sir.", JarvisAction(JarvisActionType.SEND_SMS, target = target, value = body), statusTag = "SMS")
         }
 
-        // Call / Dial
-        if (canonical.anyContains("call ", "dial ", "phone do")) {
+        // Email composer
+        if (lower.anyContains("send email", "compose email", "email to", "mail to")) {
+            val emailAddr = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}").find(cleaned)?.value.orEmpty()
+            val body = cleaned.replace(Regex("(?i)(send email|compose email|email to|mail to|saying|that|please)"), " ")
+                .replace(emailAddr, " ").replace(Regex("\\s+"), " ").trim()
+            return JarvisAiResponse(
+                spokenReply = "Opening email composer, $userDisplayName.",
+                action = JarvisAction(JarvisActionType.SEND_EMAIL, target = emailAddr, value = body),
+                statusTag = "EMAIL",
+            )
+        }
+
+        // Call / Dial (supports phone numbers AND contact names like "Call Mom" or "Amma ki call cheyi")
+        if (!lower.anyContains("remind", "reminder", "calendar", "schedule") &&
+            (Regex("\\b(call|dial)\\b", RegexOption.IGNORE_CASE).containsMatchIn(canonical) || canonical.anyContains("phone do", "ki call"))
+        ) {
             val phone = NUMBER_REGEX.find(cleaned)?.value.orEmpty()
-            if (phone.isNotBlank()) {
-                return JarvisAiResponse("Dialing $phone, Sir.", JarvisAction(JarvisActionType.DIAL_NUMBER, target = phone), statusTag = "DIALER")
+            val target = phone.ifBlank {
+                cleaned
+                    .replace(Regex("(?i)\\b(please|call|dial|phone|cheyi|chey|do|to|ki|gariki|jarvis|friday|sir)\\b"), " ")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+            }
+            if (target.isNotBlank()) {
+                return JarvisAiResponse("Dialing $target, $userDisplayName.", JarvisAction(JarvisActionType.DIAL_NUMBER, target = target), statusTag = "DIALER")
             }
         }
 
@@ -470,6 +640,16 @@ object LocalNeuralCoreEngine {
             } else {
                 JarvisAiResponse("Opening YouTube, Sir.", JarvisAction(JarvisActionType.OPEN_APP, target = "youtube"), statusTag = "YOUTUBE")
             }
+        }
+
+        // Ringer Profile (Silent / Vibrate / Ring)
+        if (lower.anyContains("silent mode", "phone silent", "silent pettu", "vibrate mode", "vibrate pettu", "ring mode", "ringer normal", "unmute ringer")) {
+            val mode = when {
+                lower.contains("silent") -> "silent"
+                lower.contains("vib") -> "vibrate"
+                else -> "normal"
+            }
+            return JarvisAiResponse("Setting phone ringer to $mode mode, $userDisplayName.", JarvisAction(JarvisActionType.RINGER_MODE, target = mode), statusTag = "RINGER")
         }
 
         // Volume (percentage OR incremental up/down OR mute)
@@ -545,10 +725,55 @@ object LocalNeuralCoreEngine {
             }
         }
 
+        // Calendar Reminder / Event
+        if (lower.anyContains("remind me", "reminder", "calendar event", "schedule meeting", "add event")) {
+            val title = cleaned.replace(Regex("(?i)(remind me to|set reminder|add reminder|calendar event|schedule meeting|add event|please|jarvis|friday)"), " ")
+                .replace(Regex("\\s+"), " ").trim().ifBlank { "Jarvis Reminder" }
+            return JarvisAiResponse("Creating calendar reminder for $title, $userDisplayName.", JarvisAction(JarvisActionType.ADD_CALENDAR_EVENT, target = title), statusTag = "CALENDAR")
+        }
+
+        // Screen Brightness Control
+        if (lower.anyContains("brightness", "bright screen", "dim screen")) {
+            val mode = when {
+                lower.anyContains("max", "full", "100") -> "max"
+                lower.anyContains("min", "dim", "lowest") -> "min"
+                lower.anyContains("down", "decrease", "low", "tagginchu") -> "down"
+                else -> Regex("(\\d{1,3})").find(lower)?.groupValues?.getOrNull(1) ?: "up"
+            }
+            return JarvisAiResponse("Adjusting screen brightness, $userDisplayName.", JarvisAction(JarvisActionType.BRIGHTNESS_CONTROL, target = mode), statusTag = "BRIGHTNESS")
+        }
+
+        // System Hardware & OS Toggles (Wi-Fi, Bluetooth, Hotspot, Dark Mode, Mobile Data, Airplane, DND, Location, Battery Saver)
+        if (lower.anyContains("wifi", "wi-fi")) {
+            return JarvisAiResponse("Managing Wi-Fi controls, $userDisplayName.", JarvisAction(JarvisActionType.TOGGLE_SYSTEM_SETTING, target = "wifi"), statusTag = "WIFI")
+        }
+        if (lower.contains("bluetooth")) {
+            return JarvisAiResponse("Managing Bluetooth controls, $userDisplayName.", JarvisAction(JarvisActionType.TOGGLE_SYSTEM_SETTING, target = "bluetooth"), statusTag = "BT")
+        }
+        if (lower.contains("hotspot")) {
+            return JarvisAiResponse("Opening Hotspot controls, $userDisplayName.", JarvisAction(JarvisActionType.TOGGLE_SYSTEM_SETTING, target = "hotspot"), statusTag = "HOTSPOT")
+        }
+        if (lower.anyContains("dark mode", "dark theme", "night mode")) {
+            return JarvisAiResponse("Managing Dark Theme display, $userDisplayName.", JarvisAction(JarvisActionType.TOGGLE_SYSTEM_SETTING, target = "dark theme"), statusTag = "DARK UI")
+        }
+        if (lower.anyContains("mobile data", "turn on data", "turn off data")) {
+            return JarvisAiResponse("Opening Mobile Data connectivity panel, $userDisplayName.", JarvisAction(JarvisActionType.TOGGLE_SYSTEM_SETTING, target = "mobile data"), statusTag = "DATA")
+        }
+        if (lower.anyContains("airplane mode", "flight mode")) {
+            return JarvisAiResponse("Opening Airplane mode settings, $userDisplayName.", JarvisAction(JarvisActionType.TOGGLE_SYSTEM_SETTING, target = "airplane"), statusTag = "AIRPLANE")
+        }
+        if (lower.anyContains("do not disturb", "dnd")) {
+            return JarvisAiResponse("Managing Do Not Disturb settings, $userDisplayName.", JarvisAction(JarvisActionType.TOGGLE_SYSTEM_SETTING, target = "dnd"), statusTag = "DND")
+        }
+        if (lower.anyContains("location", "gps on", "gps off")) {
+            return JarvisAiResponse("Opening Location GPS settings, $userDisplayName.", JarvisAction(JarvisActionType.TOGGLE_SYSTEM_SETTING, target = "location"), statusTag = "GPS")
+        }
+        if (lower.anyContains("battery saver", "power saving")) {
+            return JarvisAiResponse("Opening Battery Saver controls, $userDisplayName.", JarvisAction(JarvisActionType.TOGGLE_SYSTEM_SETTING, target = "battery saver"), statusTag = "POWER")
+        }
+
         // Settings Panels & Camera
-        if (lower.anyContains("wifi", "wi-fi")) return JarvisAiResponse("Opening Wi-Fi settings, Sir.", JarvisAction(JarvisActionType.OPEN_SETTINGS, target = "wifi"), statusTag = "WIFI")
-        if (lower.contains("bluetooth")) return JarvisAiResponse("Opening Bluetooth settings, Sir.", JarvisAction(JarvisActionType.OPEN_SETTINGS, target = "bluetooth"), statusTag = "BT")
-        if (lower.anyContains("brightness", "display settings")) return JarvisAiResponse("Opening Display settings, Sir.", JarvisAction(JarvisActionType.OPEN_SETTINGS, target = "display"), statusTag = "DISPLAY")
+        if (lower.anyContains("display settings")) return JarvisAiResponse("Opening Display settings, Sir.", JarvisAction(JarvisActionType.OPEN_SETTINGS, target = "display"), statusTag = "DISPLAY")
         if (lower.anyContains("battery settings", "power settings")) return JarvisAiResponse("Opening Battery settings, Sir.", JarvisAction(JarvisActionType.OPEN_SETTINGS, target = "battery"), statusTag = "POWER")
         if (lower.contains("camera") || lower.contains("selfie")) return JarvisAiResponse("Optics online. Launching camera, Sir.", JarvisAction(JarvisActionType.OPEN_CAMERA), statusTag = "CAMERA")
 
@@ -611,53 +836,57 @@ object LocalNeuralCoreEngine {
         val q = query.trim().lowercase()
         if (q.length < 2) return null
         apps.firstOrNull { it.label.equals(q, ignoreCase = true) }?.let { return it }
-        apps.firstOrNull { it.label.lowercase().contains(q) && q.length >= 4 }?.let { return it }
+        apps.firstOrNull { it.label.lowercase().contains(q) && q.length >= 3 }?.let { return it }
         val qVec = charTrigramVector(q)
         var best: InstalledAppInfo? = null
         var bestScore = 0.0
         for (app in apps) {
-            val score = cosine(qVec, charTrigramVector(app.label.lowercase()))
-            if (score > bestScore) {
-                bestScore = score
+            val labelLower = app.label.lowercase()
+            val trigram = cosine(qVec, charTrigramVector(labelLower))
+            val jaro = StarkNeuralJavaKernel.jaroWinklerSimilarity(q, labelLower)
+            val blended = (trigram * 0.45) + (jaro * 0.55)
+            if (blended > bestScore) {
+                bestScore = blended
                 best = app
             }
         }
-        return if (bestScore >= 0.56) best else null
+        return if (bestScore >= 0.64) best else null
     }
 
     private fun buildActionReply(
         type: JarvisActionType,
         telemetry: DeviceTelemetry,
         confidence: Double,
+        userDisplayName: String,
         screenSummaryProvider: () -> String,
     ): JarvisAiResponse {
         val reply = when (type) {
-            JarvisActionType.FLASHLIGHT_ON -> "Flashlight enabled, Sir."
-            JarvisActionType.FLASHLIGHT_OFF -> "Flashlight off, Sir."
-            JarvisActionType.LOCK_SCREEN -> "Locking device, Sir."
-            JarvisActionType.TAKE_SCREENSHOT -> "Capturing screenshot, Sir."
-            JarvisActionType.GLOBAL_QUICK_SETTINGS -> "Opening quick settings, Sir."
-            JarvisActionType.GLOBAL_HOME -> "Going home, Sir."
-            JarvisActionType.GLOBAL_BACK -> "Going back, Sir."
-            JarvisActionType.GLOBAL_RECENTS -> "Opening recent apps, Sir."
-            JarvisActionType.GLOBAL_NOTIFICATIONS -> "Opening notifications, Sir."
-            JarvisActionType.SCROLL_DOWN -> "Scrolling down, Sir."
-            JarvisActionType.SCROLL_UP -> "Scrolling up, Sir."
-            JarvisActionType.SWIPE_LEFT -> "Swiping left, Sir."
-            JarvisActionType.SWIPE_RIGHT -> "Swiping right, Sir."
-            JarvisActionType.READ_SCREEN -> screenSummaryProvider().ifBlank { "Screen read ready once Accessibility is enabled, Sir." }
-            JarvisActionType.VOLUME_UP -> "Increasing volume, Sir."
-            JarvisActionType.VOLUME_DOWN -> "Decreasing volume, Sir."
-            JarvisActionType.MUTE_AUDIO -> "Audio muted, Sir."
-            JarvisActionType.MEDIA_PLAY_PAUSE -> "Toggling playback, Sir."
-            JarvisActionType.MEDIA_NEXT -> "Skipping track, Sir."
-            JarvisActionType.MEDIA_PREVIOUS -> "Previous track, Sir."
-            JarvisActionType.OPEN_CAMERA -> "Launching camera, Sir."
-            JarvisActionType.ACTIVATE_CODE_BLACK -> "Code Black armed, Sir."
-            JarvisActionType.OPEN_SETUP_WIZARD -> "Opening system permissions, Sir."
-            JarvisActionType.OPEN_VAULT_LOGS -> "Opening system vault, Sir."
-            JarvisActionType.REFRESH_RADAR -> "Refreshing airspace radar, Sir."
-            else -> "Battery ${telemetry.batteryPercent}%, RAM ${(telemetry.ramRatio * 100).toInt()}%, Sir."
+            JarvisActionType.FLASHLIGHT_ON -> "Flashlight enabled, $userDisplayName."
+            JarvisActionType.FLASHLIGHT_OFF -> "Flashlight off, $userDisplayName."
+            JarvisActionType.LOCK_SCREEN -> "Locking device, $userDisplayName."
+            JarvisActionType.TAKE_SCREENSHOT -> "Capturing screenshot, $userDisplayName."
+            JarvisActionType.GLOBAL_QUICK_SETTINGS -> "Opening quick settings, $userDisplayName."
+            JarvisActionType.GLOBAL_HOME -> "Going home, $userDisplayName."
+            JarvisActionType.GLOBAL_BACK -> "Going back, $userDisplayName."
+            JarvisActionType.GLOBAL_RECENTS -> "Opening recent apps, $userDisplayName."
+            JarvisActionType.GLOBAL_NOTIFICATIONS -> "Opening notifications, $userDisplayName."
+            JarvisActionType.SCROLL_DOWN -> "Scrolling down, $userDisplayName."
+            JarvisActionType.SCROLL_UP -> "Scrolling up, $userDisplayName."
+            JarvisActionType.SWIPE_LEFT -> "Swiping left, $userDisplayName."
+            JarvisActionType.SWIPE_RIGHT -> "Swiping right, $userDisplayName."
+            JarvisActionType.READ_SCREEN -> screenSummaryProvider().ifBlank { "Screen read ready once Accessibility is enabled, $userDisplayName." }
+            JarvisActionType.VOLUME_UP -> "Increasing volume, $userDisplayName."
+            JarvisActionType.VOLUME_DOWN -> "Decreasing volume, $userDisplayName."
+            JarvisActionType.MUTE_AUDIO -> "Audio muted, $userDisplayName."
+            JarvisActionType.MEDIA_PLAY_PAUSE -> "Toggling playback, $userDisplayName."
+            JarvisActionType.MEDIA_NEXT -> "Skipping track, $userDisplayName."
+            JarvisActionType.MEDIA_PREVIOUS -> "Previous track, $userDisplayName."
+            JarvisActionType.OPEN_CAMERA -> "Launching camera, $userDisplayName."
+            JarvisActionType.ACTIVATE_CODE_BLACK -> "Code Black armed, $userDisplayName."
+            JarvisActionType.OPEN_SETUP_WIZARD -> "Opening system permissions, $userDisplayName."
+            JarvisActionType.OPEN_VAULT_LOGS -> "Opening system vault, $userDisplayName."
+            JarvisActionType.REFRESH_RADAR -> "Refreshing airspace radar, $userDisplayName."
+            else -> "Battery ${telemetry.batteryPercent}%, RAM ${(telemetry.ramRatio * 100).toInt()}%, $userDisplayName."
         }
         val pct = (confidence * 100).toInt().coerceIn(50, 99)
         return JarvisAiResponse(spokenReply = reply, action = JarvisAction(type), statusTag = "NEURAL $pct%")
@@ -854,6 +1083,11 @@ object LocalNeuralCoreEngine {
         val dirs = arrayOf("North", "Northeast", "East", "Southeast", "South", "Southwest", "West", "Northwest")
         val idx = (((deg + 22.5f) % 360f) / 45f).toInt().coerceIn(0, 7)
         return dirs[idx]
+    }
+
+    private fun extractContactTarget(raw: String): String {
+        val m = Regex("(?:to|ki)\\s+([A-Za-z]{2,20})", RegexOption.IGNORE_CASE).find(raw)
+        return m?.groupValues?.getOrNull(1)?.trim().orEmpty()
     }
 
     private fun extractMessageBody(raw: String, phone: String): String {

@@ -79,8 +79,8 @@ class JarvisVoiceService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("J.A.R.V.I.S. Voice Core Active")
-            .setContentText("Say \"Jarvis\" anytime to control your phone (online & offline).")
+            .setContentTitle("J.A.R.V.I.S. / F.R.I.D.A.Y. Core Active")
+            .setContentText("Say \"Jarvis\" or \"Friday\" anytime (Telugu + English) • Dynamic Island Ready.")
             .setOngoing(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)

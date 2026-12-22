@@ -1,5 +1,6 @@
 package com.example.device
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -7,11 +8,15 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.provider.AlarmClock
+import android.provider.CalendarContract
+import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
 import android.view.KeyEvent
+import androidx.core.content.ContextCompat
 import com.example.ai.JarvisAction
 import com.example.ai.JarvisActionType
 import com.example.system.JarvisAccessibilityService
@@ -163,15 +168,27 @@ class DeviceActionExecutor(private val context: Context) {
     }
 
     fun openSettingsPanel(panel: String): Boolean {
-        val action = when (panel.lowercase()) {
-            "wifi", "wi-fi" -> Settings.ACTION_WIFI_SETTINGS
-            "bluetooth", "bt" -> Settings.ACTION_BLUETOOTH_SETTINGS
-            "display", "brightness", "screen" -> Settings.ACTION_DISPLAY_SETTINGS
-            "sound", "volume", "audio" -> Settings.ACTION_SOUND_SETTINGS
-            "battery", "power" -> Intent.ACTION_POWER_USAGE_SUMMARY
-            "overlay" -> Settings.ACTION_MANAGE_OVERLAY_PERMISSION
-            "accessibility" -> Settings.ACTION_ACCESSIBILITY_SETTINGS
-            "apps" -> Settings.ACTION_APPLICATION_SETTINGS
+        val p = panel.lowercase()
+        val action = when {
+            p.contains("wifi") || p.contains("wi-fi") -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_WIFI else Settings.ACTION_WIFI_SETTINGS
+            }
+            p.contains("mobile data") || p.contains("internet") -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_INTERNET_CONNECTIVITY else Settings.ACTION_WIRELESS_SETTINGS
+            }
+            p.contains("hotspot") || p.contains("tether") -> Settings.ACTION_WIRELESS_SETTINGS
+            p.contains("bluetooth") || p == "bt" -> Settings.ACTION_BLUETOOTH_SETTINGS
+            p.contains("display") || p.contains("brightness") || p.contains("dark") || p.contains("screen") -> Settings.ACTION_DISPLAY_SETTINGS
+            p.contains("sound") || p.contains("volume") || p.contains("audio") || p.contains("dnd") -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_VOLUME else Settings.ACTION_SOUND_SETTINGS
+            }
+            p.contains("battery") || p.contains("power") -> Intent.ACTION_POWER_USAGE_SUMMARY
+            p.contains("location") || p.contains("gps") -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
+            p.contains("airplane") || p.contains("flight") -> Settings.ACTION_AIRPLANE_MODE_SETTINGS
+            p.contains("nfc") -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_NFC else Settings.ACTION_NFC_SETTINGS
+            p.contains("overlay") -> Settings.ACTION_MANAGE_OVERLAY_PERMISSION
+            p.contains("accessibility") -> Settings.ACTION_ACCESSIBILITY_SETTINGS
+            p.contains("apps") -> Settings.ACTION_APPLICATION_SETTINGS
             else -> Settings.ACTION_SETTINGS
         }
         val intent = Intent(action).apply {
@@ -213,22 +230,136 @@ class DeviceActionExecutor(private val context: Context) {
         return startSafe(intent)
     }
 
-    fun dialNumber(rawNumber: String): Boolean {
-        val digits = rawNumber.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
-        if (digits.isBlank()) return false
-        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$digits")).apply {
+    fun resolvePhoneOrContact(rawTarget: String): String {
+        val clean = rawTarget.trim()
+        if (clean.isBlank()) return ""
+        val directDigits = clean.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+        if (directDigits.length >= 5) return directDigits
+
+        val hasContacts = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_CONTACTS,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasContacts) return ""
+
+        return runCatching {
+            val uri = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
+            val projection = arrayOf(
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                ContactsContract.CommonDataKinds.Phone.NUMBER,
+            )
+            val selection = "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?"
+            val args = arrayOf("%$clean%")
+            context.contentResolver.query(uri, projection, selection, args, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    cursor.getString(1)?.filter { it.isDigit() || it == '+' }.orEmpty()
+                } else {
+                    ""
+                }
+            }.orEmpty()
+        }.getOrDefault("")
+    }
+
+    fun dialNumber(rawNumberOrName: String): Boolean {
+        val resolved = resolvePhoneOrContact(rawNumberOrName)
+        if (resolved.isBlank()) {
+            val dialIntent = Intent(Intent.ACTION_DIAL).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            return startSafe(dialIntent)
+        }
+        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$resolved")).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return startSafe(intent)
     }
 
-    fun sendSms(rawNumber: String, message: String): Boolean {
-        val digits = rawNumber.filter { it.isDigit() || it == '+' }
-        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$digits")).apply {
+    fun sendSms(rawNumberOrName: String, message: String): Boolean {
+        val resolved = resolvePhoneOrContact(rawNumberOrName)
+        val uri = if (resolved.isNotBlank()) Uri.parse("smsto:$resolved") else Uri.parse("smsto:")
+        val intent = Intent(Intent.ACTION_SENDTO, uri).apply {
             putExtra("sms_body", message)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return startSafe(intent)
+    }
+
+    fun setRingerMode(mode: String): ActionResult {
+        val mgr = audioManager ?: return ActionResult(false, "AUDIO ERROR", "Audio service unavailable")
+        val targetMode = when {
+            mode.contains("silent", ignoreCase = true) || mode.contains("mute", ignoreCase = true) -> AudioManager.RINGER_MODE_SILENT
+            mode.contains("vib", ignoreCase = true) -> AudioManager.RINGER_MODE_VIBRATE
+            else -> AudioManager.RINGER_MODE_NORMAL
+        }
+        return try {
+            mgr.ringerMode = targetMode
+            val label = when (targetMode) {
+                AudioManager.RINGER_MODE_SILENT -> "RINGER: SILENT"
+                AudioManager.RINGER_MODE_VIBRATE -> "RINGER: VIBRATE"
+                else -> "RINGER: NORMAL"
+            }
+            ActionResult(true, label, "Ringer profile updated")
+        } catch (se: SecurityException) {
+            // Android requires DND access for RINGER_MODE_SILENT on newer APIs; fall back to vibrate cleanly
+            runCatching { mgr.ringerMode = AudioManager.RINGER_MODE_VIBRATE }
+            ActionResult(true, "RINGER: VIBRATE", "Switched to vibrate mode")
+        } catch (e: Exception) {
+            Log.e(TAG, "Unable to change ringer mode", e)
+            ActionResult(false, "RINGER BLOCKED", "Open Sound settings to adjust")
+        }
+    }
+
+    fun adjustBrightness(mode: String): ActionResult {
+        val canWrite = Settings.System.canWrite(context)
+        if (canWrite) {
+            return try {
+                val resolver = context.contentResolver
+                Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+                val current = Settings.System.getInt(resolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+                val pctExplicit = mode.filter { it.isDigit() }.toIntOrNull()
+                val next = when {
+                    pctExplicit != null -> ((pctExplicit.coerceIn(5, 100) / 100f) * 255).toInt()
+                    mode.contains("max", true) || mode.contains("full", true) -> 255
+                    mode.contains("min", true) || mode.contains("dim", true) -> 25
+                    mode.contains("down", true) || mode.contains("low", true) || mode.contains("decrease", true) -> (current - 55).coerceAtLeast(15)
+                    else -> (current + 55).coerceAtMost(255)
+                }
+                Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS, next)
+                val pct = ((next / 255f) * 100).toInt()
+                ActionResult(true, "BRIGHTNESS $pct%", "Screen brightness adjusted")
+            } catch (e: Exception) {
+                Log.w(TAG, "Direct brightness write failed", e)
+                openSettingsPanel("display")
+                ActionResult(true, "DISPLAY PANEL", "Opened Display settings")
+            }
+        }
+        val quick = JarvisAccessibilityService.instance?.performQuickSettings() == true
+        if (!quick) openSettingsPanel("display")
+        return ActionResult(true, "BRIGHTNESS PANEL", "Opened brightness controls")
+    }
+
+    fun addCalendarEvent(title: String): Boolean {
+        val begin = System.currentTimeMillis() + 3_600_000L
+        val intent = Intent(Intent.ACTION_INSERT).apply {
+            data = CalendarContract.Events.CONTENT_URI
+            putExtra(CalendarContract.Events.TITLE, title.ifBlank { "Jarvis Reminder" })
+            putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, begin)
+            putExtra(CalendarContract.EXTRA_EVENT_END_TIME, begin + 1_800_000L)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return startSafe(intent)
+    }
+
+    fun sendEmail(to: String, subject: String, body: String): Boolean {
+        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:${Uri.encode(to)}")).apply {
+            putExtra(Intent.EXTRA_SUBJECT, subject.ifBlank { "Message via JARVIS" })
+            putExtra(Intent.EXTRA_TEXT, body)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return startSafe(intent)
+    }
+
+    fun searchWeb(query: String): Boolean {
+        val encoded = Uri.encode(query.trim())
+        return openUrl("https://www.google.com/search?q=$encoded")
     }
 
     fun openUrl(rawUrl: String): Boolean {
@@ -259,8 +390,8 @@ class DeviceActionExecutor(private val context: Context) {
         return startSafe(fallback)
     }
 
-    fun sendWhatsAppMessage(rawNumber: String, message: String): Boolean {
-        val digits = rawNumber.filter { it.isDigit() }
+    fun sendWhatsAppMessage(rawNumberOrName: String, message: String): Boolean {
+        val digits = resolvePhoneOrContact(rawNumberOrName).filter { it.isDigit() }
         if (digits.isNotBlank()) {
             val encodedText = Uri.encode(message)
             val waUri = Uri.parse("https://api.whatsapp.com/send?phone=$digits&text=$encodedText")
@@ -316,6 +447,9 @@ class DeviceActionExecutor(private val context: Context) {
         onRadarRefreshRequested: () -> Unit,
         onOpenSetupRequested: () -> Unit = {},
         onOpenVaultRequested: () -> Unit = {},
+        onOpenCodeStudioRequested: () -> Unit = {},
+        onSetUserNameRequested: (String) -> Unit = {},
+        onSetAssistantNameRequested: (String) -> Unit = {},
     ): ActionResult? {
         val a11y = JarvisAccessibilityService.instance
         return when (action.type) {
@@ -337,6 +471,18 @@ class DeviceActionExecutor(private val context: Context) {
                 setStreamVolumePercent(AudioManager.STREAM_MUSIC, 0)
                 ActionResult(true, "AUDIO: MUTED", "Media stream silenced")
             }
+            JarvisActionType.RINGER_MODE -> setRingerMode(action.target.ifBlank { action.value })
+            JarvisActionType.BRIGHTNESS_CONTROL -> adjustBrightness(action.target.ifBlank { action.value })
+            JarvisActionType.TOGGLE_SYSTEM_SETTING -> {
+                val setting = action.target.ifBlank { action.value }
+                val toggledDirectly = a11y?.toggleNamedSettingOnScreen(setting) == true
+                if (toggledDirectly) {
+                    ActionResult(true, "TOGGLED: ${setting.uppercase()}", "Switched on screen")
+                } else {
+                    val opened = openSettingsPanel(setting)
+                    ActionResult(opened, "PANEL: ${setting.uppercase()}", "Opened system toggle panel")
+                }
+            }
             JarvisActionType.OPEN_APP -> {
                 val target = action.target.ifBlank { action.value }
                 val launched = launchAppByName(target)
@@ -357,9 +503,13 @@ class DeviceActionExecutor(private val context: Context) {
                 val ok = setTimer(seconds, action.target)
                 ActionResult(ok, "TIMER: ${seconds}s", action.target)
             }
+            JarvisActionType.ADD_CALENDAR_EVENT -> {
+                val ok = addCalendarEvent(action.target.ifBlank { action.value })
+                ActionResult(ok, if (ok) "CALENDAR EVENT" else "CALENDAR UNAVAILABLE", action.target)
+            }
             JarvisActionType.DIAL_NUMBER -> {
                 val ok = dialNumber(action.target)
-                ActionResult(ok, if (ok) "DIALER READY" else "INVALID NUMBER", action.target)
+                ActionResult(ok, if (ok) "DIALER READY" else "INVALID CONTACT", action.target)
             }
             JarvisActionType.SEND_SMS -> {
                 val ok = sendSms(action.target, action.value)
@@ -369,9 +519,17 @@ class DeviceActionExecutor(private val context: Context) {
                 val ok = sendWhatsAppMessage(action.target, action.value)
                 ActionResult(ok, if (ok) "WHATSAPP READY" else "WHATSAPP MISSING", action.target.ifBlank { "Select contact" })
             }
+            JarvisActionType.SEND_EMAIL -> {
+                val ok = sendEmail(action.target, "Message from JARVIS", action.value)
+                ActionResult(ok, if (ok) "EMAIL COMPOSER" else "MAIL APP MISSING", action.target)
+            }
             JarvisActionType.OPEN_URL -> {
                 val ok = openUrl(action.target)
                 ActionResult(ok, if (ok) "WEB UPLINK" else "URL FAILED", action.target)
+            }
+            JarvisActionType.SEARCH_WEB -> {
+                val ok = searchWeb(action.target.ifBlank { action.value })
+                ActionResult(ok, if (ok) "WEB SEARCH" else "BROWSER FAILED", action.target)
             }
             JarvisActionType.SEARCH_YOUTUBE -> {
                 val ok = searchYouTube(action.target)
@@ -481,6 +639,49 @@ class DeviceActionExecutor(private val context: Context) {
             JarvisActionType.TAKE_SCREENSHOT -> {
                 val ok = a11y?.performTakeScreenshot() ?: false
                 ActionResult(ok, if (ok) "SCREENSHOT SAVED" else "ENABLE ACCESSIBILITY", "System screen capture")
+            }
+            JarvisActionType.TYPE_TEXT -> {
+                val text = action.target.ifBlank { action.value }
+                val submit = action.value.equals("submit", ignoreCase = true)
+                val ok = a11y?.typeTextIntoField(text, submitAfter = submit) ?: false
+                ActionResult(ok, if (ok) "KEYPAD TYPED" else "NO INPUT FIELD", text.take(24))
+            }
+            JarvisActionType.PRESS_ENTER -> {
+                val ok = a11y?.pressEnterOrSend() ?: false
+                ActionResult(ok, if (ok) "SUBMITTED" else "NO SEND/ENTER", "Triggered Enter / Send")
+            }
+            JarvisActionType.CLEAR_TEXT -> {
+                val ok = a11y?.clearFocusedField() ?: false
+                ActionResult(ok, if (ok) "FIELD CLEARED" else "NO INPUT FIELD", "Cleared active text box")
+            }
+            JarvisActionType.TAP_COORDINATES -> {
+                val parts = action.target.split(",", " ").mapNotNull { it.trim().toIntOrNull() }
+                val nx = parts.getOrNull(0) ?: 500
+                val ny = parts.getOrNull(1) ?: 500
+                val ok = a11y?.tapNormalized(nx, ny, action.value.ifBlank { "POINTER" }) ?: false
+                ActionResult(ok, if (ok) "POINTER ($nx,$ny)" else "ENABLE ACCESSIBILITY", "Screen touch pointer")
+            }
+            JarvisActionType.TAP_ITEM_INDEX -> {
+                val idx = action.value.filter { it.isDigit() }.toIntOrNull() ?: 1
+                val ok = a11y?.tapClickableItemByIndex(idx) ?: false
+                ActionResult(ok, if (ok) "TAPPED ITEM #$idx" else "ITEM #$idx MISSING", "Tapped visible element #$idx")
+            }
+            JarvisActionType.SET_USER_NAME -> {
+                val next = action.target.trim()
+                if (next.isNotBlank()) onSetUserNameRequested(next)
+                ActionResult(next.isNotBlank(), "USER: ${next.uppercase()}", "Updated user identity")
+            }
+            JarvisActionType.SET_ASSISTANT_NAME -> {
+                val next = action.target.trim().uppercase()
+                if (next.isNotBlank()) onSetAssistantNameRequested(next)
+                ActionResult(next.isNotBlank(), "AI: $next", "Switched assistant persona")
+            }
+            JarvisActionType.GENERATE_CODE -> {
+                ActionResult(true, "${action.target.uppercase()} CODE", action.value.ifBlank { "Blueprint ready" })
+            }
+            JarvisActionType.OPEN_CODE_STUDIO -> {
+                onOpenCodeStudioRequested()
+                ActionResult(true, "CODE STUDIO", "Opened Stark Polyglot Terminal")
             }
         }
     }
