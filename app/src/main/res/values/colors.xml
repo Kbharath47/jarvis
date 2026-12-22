@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="hud_void">#FF000000</color>
+    <color name="hud_red">#FFFF1744</color>
+    <color name="hud_cyan">#FF00F6FF</color>
+    <color name="hud_blue">#FF2979FF</color>
+    <color name="hud_mint">#FF00FFA3</color>
+    <color name="hud_gold">#FFFFC400</color>
+    <color name="hud_crimson">#FFFF1744</color>
+    <color name="hud_emerald">#FF00FFA3</color>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+</resources>

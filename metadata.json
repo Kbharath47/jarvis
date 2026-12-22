@@ -1,0 +1,6 @@
+{
+  "name": "Jarvis",
+  "description": "Iron Man inspired AI voice assistant, phone controller, live hardware telemetry, flight radar, and Code Black security HUD tailored for Android and Samsung S23 Ultra.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

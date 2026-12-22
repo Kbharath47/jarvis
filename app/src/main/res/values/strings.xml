@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">Jarvis</string>
+    <string name="hud_subtitle">QLED PURE VOICE OS</string>
+    <string name="accessibility_service_description">Enables J.A.R.V.I.S. hands-free voice automation across apps (scrolling, navigation, WhatsApp/YouTube screen actions, and instant lock).</string>
+    <string name="device_admin_label">J.A.R.V.I.S. Security Admin</string>
+    <string name="device_admin_description">Allows J.A.R.V.I.S. voice lock and Code Black anti-theft screen lock protection.</string>
+    <string name="voice_service_channel_name">J.A.R.V.I.S. Voice Core</string>
+    <string name="voice_service_channel_desc">Always-ready Alexa-style hands-free voice listener</string>
+    <string name="code_black_title">CODE BLACK</string>
+    <string name="code_black_subtitle">SECURITY LOCKOUT ENGAGED</string>
+</resources>
